@@ -25,7 +25,7 @@ Entrada ─► 1 SPLIT ─┬─ medios ─► 2 DRIVE ─► 3 FORMANT ─► 4
 | 4 | Multibanda OTT | Compresión hacia arriba y hacia abajo en 3 bandas (88 Hz / 2.5 kHz) con depth, tiempo, arriba, abajo | Preset OTT de Ableton / Xfer OTT |
 | 5 | Dispersor | Hasta 32 filtros all-pass en cadena: rota la fase y da golpe sin subir picos | Kilohearts Disperser (Noisia) |
 | 6 | LFO / Sidechain | Volumen rítmico sincronizado al tempo (6 formas) o ducking con un kick por la entrada sidechain; destino: todo, solo sub o solo medios | Xfer LFO Tool, sidechain al kick |
-| 7 | EQ | Low cut, campana para domar resonancias, high cut | FabFilter Pro-Q |
+| 7 | EQ Eight | 8 bandas con el flujo de trabajo del EQ Eight de Ableton Live (ver abajo) | Ableton EQ Eight |
 | 8 | Clipper | Recorte suave o duro con sobremuestreo x4 | StandardCLIP, KClip |
 | 9 | Limiter | Limitador de picos con lookahead de 1.5 ms y techo | FabFilter Pro-L |
 
@@ -63,6 +63,27 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 | Disperser punch | Rotación de fase en graves + saturación leve |
 | Bus de drop fuerte | OTT ligero + clipper + limitador para el bus de bajos |
 | Sub limpio + mids sucios | La regla de oro: sub mono saturado suave, medios rectificados |
+
+## EQ de 8 bandas (estilo EQ Eight)
+
+Pulsa **ABRIR EQ EIGHT** en el módulo 7 para ver el editor grande.
+
+- **8 bandas**, cada una con encendido propio y 8 respuestas: Low cut 48, Low cut 12, Low shelf,
+  Campana, Notch, High shelf, High cut 12 y High cut 48 (dB/oct).
+- **Modos** Stereo, L/R y M/S. En L/R y M/S los botones **Edit** cambian entre las dos curvas;
+  la otra curva se ve en gris.
+- **Adaptive Q**: la Q sube cuando aumenta el realce o el corte, para mantener el volumen más parejo.
+- **Scale**: escala la ganancia de todas las bandas que tienen ganancia (shelf y campana).
+- **Gain**: nivel de salida del EQ.
+- **Oversampling x2** y **Analyze** (espectro de la salida del EQ detrás de la curva).
+- En el gráfico: arrastra un punto para cambiar frecuencia y ganancia, **Alt + arrastrar** o la
+  **rueda** del mouse para la Q, y **doble clic** para encender o apagar la banda.
+
+Rangos usados: frecuencia 10 Hz a 22 kHz, ganancia ±15 dB, Q 0.1 a 18, Scale ±200 %. El manual
+de Ableton no publica sus rangos exactos, así que estos son propios.
+
+Precisión medida con la prueba offline: campana +6 dB → 6.00 dB, Low cut 48 una octava abajo →
+-48.2 dB, Low cut 12 → -12.3 dB, realce solo en Side con señal mono → 0.00 dB.
 
 ## Sidechain en Ableton Live
 

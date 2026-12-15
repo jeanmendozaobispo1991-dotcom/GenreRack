@@ -381,39 +381,52 @@ private:
 };
 
 //==============================================================================
-// 7. Respuesta del EQ
+// 7. Vista mini del EQ de 8 bandas (curva total y puntos)
+inline Colour eqBandColour (int b)
+{
+    static const Colour c[] { Colour (0xfff87171), Colour (0xfffb923c), Colour (0xfffacc15), Colour (0xff4ade80),
+                              Colour (0xff2dd4bf), Colour (0xff38bdf8), Colour (0xff818cf8), Colour (0xffe879f9) };
+    return c[jlimit (0, 7, b)];
+}
+
 class EqDisplay : public Display
 {
 public:
-    using Display::Display;
+    EqDisplay (BassRackProcessor& p, Colour a) : Display (p, a), refs (p.apvts) {}
     void drawContent (Graphics& g, Rectangle<float> r) override
     {
         drawFreqGrid (g, r);
         const double sr = jmax (44100.0, proc.getSampleRateForDisplay());
-        const bool on = prm ("eqOn") > 0.5f;
-        auto lc = dsp::IIR::Coefficients<float>::makeHighPass (sr, prm ("eqLowCut"), 0.707f);
-        auto pk = dsp::IIR::Coefficients<float>::makePeakFilter (sr, prm ("eqPeakFreq"), prm ("eqPeakQ"), bassdsp::dbToGain (prm ("eqPeakGain")));
-        auto hc = dsp::IIR::Coefficients<float>::makeLowPass (sr, jmin (prm ("eqHighCut"), 0.45f * (float) sr), 0.707f);
+        const auto prm = refs.read();
+        const bool two = prm.mode != eq8::stereo;
         g.setColour (col::muted.withAlpha (0.4f));
         g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
-        Path p;
-        for (int i = 0; i <= 160; ++i)
+        auto yOf = [r] (float db) { return jmap (jlimit (-18.0f, 18.0f, db), 18.0f, -18.0f, r.getY(), r.getBottom()); };
+        for (int set = two ? 1 : 0; set >= 0; --set)
         {
-            const float n = (float) i / 160.0f;
-            const double f = 20.0 * std::pow (1000.0, (double) n);
-            double m = 1.0;
-            if (on)
-                m = lc->getMagnitudeForFrequency (f, sr) * pk->getMagnitudeForFrequency (f, sr) * hc->getMagnitudeForFrequency (f, sr);
-            const float y = jmap (jlimit (-24.0f, 24.0f, bassdsp::gainToDb ((float) m)), 24.0f, -24.0f, r.getY(), r.getBottom());
-            const float x = r.getX() + n * r.getWidth();
-            if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+            Path p;
+            for (int i = 0; i <= 140; ++i)
+            {
+                const float n = (float) i / 140.0f;
+                const float y = yOf (bassdsp::gainToDb (eq8::curveMagnitude (prm, set, 20.0 * std::pow (1000.0, (double) n), sr)));
+                if (i == 0) p.startNewSubPath (r.getX(), y); else p.lineTo (r.getX() + n * r.getWidth(), y);
+            }
+            strokeCurve (g, p, r, set == 0 ? accent : col::muted, r.getCentreY(), set == 0);
         }
-        strokeCurve (g, p, r, accent, r.getCentreY());
-        const float px = r.getX() + r.getWidth() * freqToNorm (prm ("eqPeakFreq"));
-        const float py = jmap (jlimit (-24.0f, 24.0f, on ? prm ("eqPeakGain") : 0.0f), 24.0f, -24.0f, r.getY(), r.getBottom());
-        g.setColour (accent);
-        g.drawEllipse (px - 4.0f, py - 4.0f, 8.0f, 8.0f, 1.5f);
+        for (int b = 0; b < eq8::numBands; ++b)
+        {
+            const auto& band = prm.sets[0][(size_t) b];
+            if (! band.on) continue;
+            const float x = r.getX() + r.getWidth() * freqToNorm (band.freq);
+            const float y = yOf (eq8::hasGain (band.type) ? prm.bandGainDb (0, b) : 0.0f);
+            g.setColour (eqBandColour (b));
+            g.fillEllipse (x - 3.0f, y - 3.0f, 6.0f, 6.0f);
+        }
+        label (g, r, eq8::modeNames()[jlimit (0, 2, prm.mode)]);
     }
+
+private:
+    eq8::ParamRefs refs;
 };
 
 //==============================================================================
@@ -485,29 +498,26 @@ private:
 };
 
 //==============================================================================
-// Analizador de espectro de la salida (FFT 4096, Hann, caída suave)
-class SpectrumDisplay : public Display
+// Analizador FFT reutilizable (salida del plugin y salida del EQ)
+class Analyser
 {
 public:
-    SpectrumDisplay (BassRackProcessor& p, Colour a) : Display (p, a), fft (order), window (fftSize, dsp::WindowingFunction<float>::hann)
+    Analyser() : fft (order), window (fftSize, dsp::WindowingFunction<float>::hann)
     {
         ring.fill (0.0f);
         smoothDb.fill (-100.0f);
     }
 
-    void pull()
+    void pull (AbstractFifo& fifo, const float* data)
     {
         int s1, b1, s2, b2;
-        auto& fifo = proc.scopeFifo;
-        const int ready = fifo.getNumReady();
-        fifo.prepareToRead (ready, s1, b1, s2, b2);
+        fifo.prepareToRead (fifo.getNumReady(), s1, b1, s2, b2);
         auto push = [this] (const float* d, int n) { for (int i = 0; i < n; ++i) { ring[(size_t) wpos] = d[i]; wpos = (wpos + 1) % fftSize; } };
-        push (proc.scopeData.data() + s1, b1);
-        push (proc.scopeData.data() + s2, b2);
+        push (data + s1, b1);
+        push (data + s2, b2);
         fifo.finishedRead (b1 + b2);
         if (b1 + b2 == 0)
             return;
-
         for (int i = 0; i < fftSize; ++i)
             fftData[(size_t) i] = ring[(size_t) ((wpos + i) % fftSize)];
         std::fill (fftData.begin() + fftSize, fftData.end(), 0.0f);
@@ -516,57 +526,42 @@ public:
         for (int i = 0; i < fftSize / 2; ++i)
         {
             const float db = bassdsp::gainToDb (fftData[(size_t) i] * 4.0f / (float) fftSize);
-            auto& s = smoothDb[(size_t) i];
-            s = db > s ? db : s + 0.25f * (db - s);
+            auto& sm = smoothDb[(size_t) i];
+            sm = db > sm ? db : sm + 0.25f * (db - sm);
         }
     }
 
-    void drawContent (Graphics& g, Rectangle<float> r) override
-    {
-        auto plot = r.withTrimmedBottom (12.0f);
-        drawFreqGrid (g, plot);
-        g.setColour (col::grid);
-        for (float db : { -12.0f, -24.0f, -36.0f, -48.0f, -60.0f, -72.0f })
-            g.drawHorizontalLine ((int) jmap (db, 0.0f, -90.0f, plot.getY(), plot.getBottom()), plot.getX(), plot.getRight());
+    static void drain (AbstractFifo& fifo) { fifo.finishedRead (fifo.getNumReady()); }
 
-        const double sr = jmax (22050.0, proc.getSampleRateForDisplay());
+    // Nivel en dB a la frecuencia f, con pendiente +3 dB/oct (lectura "plana" como en analizadores de mezcla)
+    float dbAt (float f, double sr) const
+    {
+        const float bin = f / (float) sr * (float) fftSize;
+        const int b0 = jlimit (1, fftSize / 2 - 2, (int) bin);
+        const float t = jlimit (0.0f, 1.0f, bin - (float) b0);
+        return smoothDb[(size_t) b0] + t * (smoothDb[(size_t) b0 + 1] - smoothDb[(size_t) b0]) + 3.0f * std::log2 (f / 1000.0f);
+    }
+
+    // Dibuja el espectro relleno en r, con el rango de dB indicado
+    void draw (Graphics& g, Rectangle<float> r, double sr, Colour c1, Colour c2, float dbTop = 0.0f, float dbBottom = -90.0f,
+               float fillAlpha = 0.45f, float lineAlpha = 0.85f) const
+    {
         Path p;
-        bool started = false;
-        const int cols = (int) plot.getWidth();
+        const int cols = (int) r.getWidth();
         for (int px = 0; px <= cols; px += 2)
         {
             const float n = (float) px / (float) cols;
-            const float f = 20.0f * std::pow (1000.0f, n);
-            const float bin = f / (float) sr * (float) fftSize;
-            const int b0 = jlimit (1, fftSize / 2 - 2, (int) bin);
-            const float t = jlimit (0.0f, 1.0f, bin - (float) b0);
-            // pendiente +3 dB/oct para que el espectro se lea "plano" como en los analizadores de mezcla
-            const float db = smoothDb[(size_t) b0] + t * (smoothDb[(size_t) b0 + 1] - smoothDb[(size_t) b0])
-                             + 3.0f * std::log2 (f / 1000.0f);
-            const float y = jmap (jlimit (-90.0f, 0.0f, db), 0.0f, -90.0f, plot.getY(), plot.getBottom());
-            const float x = plot.getX() + (float) px;
-            if (! started) { p.startNewSubPath (x, y); started = true; } else p.lineTo (x, y);
+            const float y = jmap (jlimit (dbBottom, dbTop, dbAt (20.0f * std::pow (1000.0f, n), sr)), dbTop, dbBottom, r.getY(), r.getBottom());
+            if (px == 0) p.startNewSubPath (r.getX(), y); else p.lineTo (r.getX() + (float) px, y);
         }
         Path fill (p);
-        fill.lineTo (plot.getRight(), plot.getBottom());
-        fill.lineTo (plot.getX(), plot.getBottom());
+        fill.lineTo (r.getRight(), r.getBottom());
+        fill.lineTo (r.getX(), r.getBottom());
         fill.closeSubPath();
-        ColourGradient grad (accent.withAlpha (0.45f), plot.getX(), 0, Colour (0xffe879f9).withAlpha (0.35f), plot.getRight(), 0, false);
-        g.setGradientFill (grad);
+        g.setGradientFill (ColourGradient (c1.withAlpha (fillAlpha), r.getX(), 0, c2.withAlpha (fillAlpha * 0.8f), r.getRight(), 0, false));
         g.fillPath (fill);
-        g.setColour (col::text.withAlpha (0.85f));
-        g.strokePath (p, PathStrokeType (1.4f));
-
-        g.setFont (Fonts::make (9.5f, 1));
-        g.setColour (col::muted);
-        const std::pair<float, const char*> marks[] { { 50.0f, "50" }, { 100.0f, "100" }, { 200.0f, "200" }, { 500.0f, "500" },
-                                                      { 1000.0f, "1k" }, { 2000.0f, "2k" }, { 5000.0f, "5k" }, { 10000.0f, "10k" } };
-        for (auto& [f, txt] : marks)
-        {
-            const float x = plot.getX() + plot.getWidth() * freqToNorm (f);
-            g.drawText (txt, Rectangle<float> (x - 15.0f, plot.getBottom() + 1.0f, 30.0f, 11.0f), Justification::centred);
-        }
-        label (g, plot, "ESPECTRO SALIDA", Justification::topLeft);
+        g.setColour (col::text.withAlpha (lineAlpha));
+        g.strokePath (p, PathStrokeType (1.3f));
     }
 
 private:
@@ -577,6 +572,43 @@ private:
     std::array<float, fftSize * 2> fftData {};
     std::array<float, fftSize / 2> smoothDb {};
     int wpos = 0;
+};
+
+inline void drawFreqLabels (Graphics& g, Rectangle<float> plot, float y)
+{
+    g.setFont (Fonts::make (9.5f, 1));
+    g.setColour (col::muted);
+    const std::pair<float, const char*> marks[] { { 50.0f, "50" }, { 100.0f, "100" }, { 200.0f, "200" }, { 500.0f, "500" },
+                                                  { 1000.0f, "1k" }, { 2000.0f, "2k" }, { 5000.0f, "5k" }, { 10000.0f, "10k" } };
+    for (auto& [f, txt] : marks)
+    {
+        const float x = plot.getX() + plot.getWidth() * freqToNorm (f);
+        g.drawText (txt, Rectangle<float> (x - 15.0f, y, 30.0f, 11.0f), Justification::centred);
+    }
+}
+
+// Analizador de espectro de la salida (arriba al centro)
+class SpectrumDisplay : public Display
+{
+public:
+    using Display::Display;
+
+    void pull() { analyser.pull (proc.scopeFifo, proc.scopeData.data()); }
+
+    void drawContent (Graphics& g, Rectangle<float> r) override
+    {
+        auto plot = r.withTrimmedBottom (12.0f);
+        drawFreqGrid (g, plot);
+        g.setColour (col::grid);
+        for (float db : { -12.0f, -24.0f, -36.0f, -48.0f, -60.0f, -72.0f })
+            g.drawHorizontalLine ((int) jmap (db, 0.0f, -90.0f, plot.getY(), plot.getBottom()), plot.getX(), plot.getRight());
+        analyser.draw (g, plot, jmax (22050.0, proc.getSampleRateForDisplay()), accent, Colour (0xffe879f9));
+        drawFreqLabels (g, plot, plot.getBottom() + 1.0f);
+        label (g, plot, "ESPECTRO SALIDA", Justification::topLeft);
+    }
+
+private:
+    Analyser analyser;
 };
 
 //==============================================================================

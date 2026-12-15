@@ -91,13 +91,8 @@ AudioProcessorValueTreeState::ParameterLayout BassRackProcessor::createLayout()
     l.add (fp ("lfoFormant", "LFO a vocal", 0, 100, 0, " %", 0));
     l.add (fp ("duckSens", "SC umbral", -60, 0, -24, " dB"));
     l.add (fp ("duckRelease", "SC release", 10, 600, 120, " ms", 0, 120));
-    // 7. EQ
-    l.add (bp ("eqOn", "EQ activo", false));
-    l.add (fp ("eqLowCut", "Corte graves", 20, 500, 20, " Hz", 0, 80));
-    l.add (fp ("eqPeakFreq", "Pico freq", 100, 10000, 2500, " Hz", 0, 1500));
-    l.add (fp ("eqPeakGain", "Pico gan.", -18, 18, 0, " dB"));
-    l.add (fp ("eqPeakQ", "Pico Q", 0.3f, 10.0f, 2.0f, "", 2, 2.0f));
-    l.add (fp ("eqHighCut", "Corte agudos", 2000, 20000, 20000, " Hz", 0, 8000));
+    // 7. EQ (flujo de trabajo del EQ Eight de Ableton)
+    eq8::addParams (l);
     // 8. Clipper
     l.add (bp ("clipOn", "Clipper activo", false));
     l.add (fp ("clipDrive", "Clip drive", 0, 24, 0, " dB"));
@@ -132,7 +127,7 @@ static std::vector<FactoryPreset> makePresets()
           { { "splitOn", 1 }, { "splitFreq", 150 }, { "drvOn", 1 }, { "drvType", 2 }, { "drvAmount", 20 },
             { "drvBias", 30 }, { "drvTone", 9000 }, { "ottOn", 1 }, { "ottDepth", 55 }, { "ottTime", 40 },
             { "dspOn", 1 }, { "dspAmount", 12 }, { "dspFreq", 450 }, { "dspPinch", 1.5f }, { "eqOn", 1 },
-            { "eqPeakFreq", 3200 }, { "eqPeakGain", -4 }, { "eqPeakQ", 4 }, { "clipOn", 1 }, { "clipDrive", 2 },
+            { "eqA1On", 1 }, { "eqA1Freq", 30 }, { "eqA6Freq", 3200 }, { "eqA6Gain", -4 }, { "eqA6Q", 4 }, { "clipOn", 1 }, { "clipDrive", 2 },
             { "clipSoft", 40 }, { "limOn", 1 } } },
         { "Riddim Wub",
           "Wobble de volumen a 1/8 solo en los medios, con algo de vocal: base para riddim / dubstep moderno.",
@@ -172,6 +167,7 @@ BassRackProcessor::BassRackProcessor()
       presets (makePresets())
 {
     for (auto& g : ottGr) g.store (0.0f);
+    eqRefs = std::make_unique<eq8::ParamRefs> (apvts);
 }
 
 bool BassRackProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -210,22 +206,15 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     ott.prepare (sampleRate, maxBlock, 2);
     disperser.prepare (sampleRate);
     clipper.prepare (maxBlock, 2);
+    eqEight.prepare (sampleRate, maxBlock);
     limiter.prepare (sampleRate, 2);
 
     subDelay.prepare (spec);
     subDelay.setDelay ((float) drive.latency());
-    const int total = drive.latency() + clipper.latency() + limiter.latency();
+    const int total = drive.latency() + eqEight.latency() + clipper.latency() + limiter.latency();
     dryDelay.prepare (spec);
     dryDelay.setDelay ((float) total);
     setLatencySamples (total);
-
-    for (auto* f : { &eqLow, &eqPeak, &eqHigh })
-    {
-        f->prepare (spec);
-        f->reset();
-    }
-    lastLow = lastPf = lastPq = lastHigh = -1;
-    lastPg = -99;
 
     for (auto* s : { &inGainSm, &outGainSm, &mixSm })
         s->reset (sampleRate, 0.03);
@@ -436,22 +425,15 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         dsp::AudioBlock<float> outBlock (chunk.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
 
-        // 7. EQ
-        if (on ("eqOn"))
+        // 7. EQ de 8 bandas (siempre en la ruta: latencia constante)
+        eqEight.process (outBlock, eqRefs->read());
         {
-            const float lc = p ("eqLowCut"), pf = p ("eqPeakFreq"), pg = p ("eqPeakGain"), pq = p ("eqPeakQ"),
-                        hc = jmin (p ("eqHighCut"), 0.45f * (float) sr);
-            if (! exactlyEqual (lc, lastLow)) { lastLow = lc; *eqLow.state = *dsp::IIR::Coefficients<float>::makeHighPass (sr, lc, 0.707f); }
-            if (! exactlyEqual (pf, lastPf) || ! exactlyEqual (pg, lastPg) || ! exactlyEqual (pq, lastPq))
-            {
-                lastPf = pf; lastPg = pg; lastPq = pq;
-                *eqPeak.state = *dsp::IIR::Coefficients<float>::makePeakFilter (sr, pf, pq, bassdsp::dbToGain (pg));
-            }
-            if (! exactlyEqual (hc, lastHigh)) { lastHigh = hc; *eqHigh.state = *dsp::IIR::Coefficients<float>::makeLowPass (sr, hc, 0.707f); }
-            dsp::ProcessContextReplacing<float> ctx (outBlock);
-            eqLow.process (ctx);
-            eqPeak.process (ctx);
-            eqHigh.process (ctx);
+            int s1, b1, s2, b2;
+            eqScopeFifo.prepareToWrite (n, s1, b1, s2, b2);
+            auto monoAt = [&] (int i) { return nch > 1 ? 0.5f * (chunk.getSample (0, i) + chunk.getSample (1, i)) : chunk.getSample (0, i); };
+            for (int i = 0; i < b1; ++i) eqScopeData[(size_t) (s1 + i)] = monoAt (i);
+            for (int i = 0; i < b2; ++i) eqScopeData[(size_t) (s2 + i)] = monoAt (b1 + i);
+            eqScopeFifo.finishedWrite (b1 + b2);
         }
 
         // 8. Clipper  9. Limiter (siempre en la ruta para latencia constante)

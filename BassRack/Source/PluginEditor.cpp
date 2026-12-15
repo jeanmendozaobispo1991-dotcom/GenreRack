@@ -51,6 +51,8 @@ Label* RackLookAndFeel::createSliderTextBox (Slider& s)
     l->setColour (Label::outlineColourId, Colours::transparentBlack);
     l->setColour (Label::backgroundColourId, Colours::transparentBlack);
     l->setColour (Label::textColourId, col::text);
+    if (s.getSliderStyle() == Slider::LinearBar)
+        l->setJustificationType (Justification::centred);
     return l;
 }
 
@@ -109,6 +111,29 @@ void RackLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h,
     g.drawLine (c.x + sx * ir * 0.35f, c.y + cy * ir * 0.35f, c.x + sx * ir * 0.85f, c.y + cy * ir * 0.85f, 2.2f);
     g.setColour (accent);
     g.fillEllipse (c.x + sx * ir * 0.85f - 2.0f, c.y + cy * ir * 0.85f - 2.0f, 4.0f, 4.0f);
+}
+
+void RackLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                                        Slider::SliderStyle style, Slider& s)
+{
+    if (style != Slider::LinearBar)
+    {
+        LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, s);
+        return;
+    }
+    auto r = Rectangle<int> (x, y, w, h).toFloat();
+    g.setColour (col::track);
+    g.fillRoundedRectangle (r, 4.0f);
+    // Relleno desde el cero si el rango es bipolar
+    float from = r.getX();
+    if (s.getMinimum() < 0.0 && s.getMaximum() > 0.0)
+        from = r.getX() + (float) s.valueToProportionOfLength (0.0) * r.getWidth();
+    const float to = jlimit (r.getX(), r.getRight(), pos);
+    auto fill = Rectangle<float>::leftTopRightBottom (jmin (from, to), r.getY(), jmax (from, to), r.getBottom());
+    g.setColour (s.findColour (Slider::trackColourId));
+    g.fillRoundedRectangle (fill, 4.0f);
+    g.setColour (Colours::white.withAlpha (0.06f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
 }
 
 void RackLookAndFeel::drawToggleButton (Graphics& g, ToggleButton& b, bool hi, bool down)
@@ -245,6 +270,12 @@ void ModulePanel::setDisplay (std::unique_ptr<ui::Display> d)
     addAndMakeVisible (*display);
 }
 
+void ModulePanel::addExtra (Component& c, int height)
+{
+    extras.push_back ({ &c, height });
+    addAndMakeVisible (c);
+}
+
 void ModulePanel::refreshPower (bool force)
 {
     const bool onState = powerParam == nullptr || powerParam->load() > 0.5f;
@@ -319,6 +350,11 @@ void ModulePanel::resized()
     }
     for (auto& t : toggles)
         t.b->setBounds (r.removeFromTop (26).reduced (2, 2));
+    for (auto& [c, h] : extras)
+    {
+        c->setBounds (r.removeFromTop (h).reduced (3, 2));
+        r.removeFromTop (4);
+    }
 
     if (knobs.empty())
         return;
@@ -396,13 +432,14 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     lfo->addKnob ("duckSens", "SC umbral");
     lfo->addKnob ("duckRelease", "SC release");
 
-    auto eq = make ("EQ", "Cortes y resonancias (Pro-Q)", "eqOn", kAcc[6], 3);
+    auto eq = make ("EQ EIGHT", "8 bandas al estilo del EQ Eight de Ableton", "eqOn", kAcc[6], 2);
     eq->setDisplay (std::make_unique<ui::EqDisplay> (proc, kAcc[6]));
-    eq->addKnob ("eqLowCut", "Low cut");
-    eq->addKnob ("eqPeakFreq", "Pico freq");
-    eq->addKnob ("eqHighCut", "High cut");
-    eq->addKnob ("eqPeakGain", "Pico dB");
-    eq->addKnob ("eqPeakQ", "Pico Q");
+    eq->addChoice ("eqMode", "Modo");
+    openEq.setColour (TextButton::buttonColourId, kAcc[6].withAlpha (0.25f));
+    openEq.onClick = [this] { eqView->setVisible (true); eqView->toFront (false); };
+    eq->addExtra (openEq, 34);
+    eq->addKnob ("eqScale", "Scale");
+    eq->addKnob ("eqGain", "Gain");
 
     auto clip = make ("CLIPPER", "Recorte x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
     clip->setDisplay (std::make_unique<ui::ClipDisplay> (proc, kAcc[7]));
@@ -461,6 +498,9 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     for (auto* c : std::initializer_list<Component*> { &presetBox, &prevBtn, &nextBtn, &presetInfo })
         content.addAndMakeVisible (c);
 
+    eqView = std::make_unique<ui::EqEightView> (proc);
+    content.addChildComponent (*eqView);
+
     layoutContent();
 
     setResizable (true, true);
@@ -490,6 +530,7 @@ void BassRackEditor::timerCallback()
 {
     spectrum->pull();
     spectrum->repaint();
+    eqView->tick();
     meter->repaint();
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
@@ -543,6 +584,9 @@ void BassRackEditor::layoutContent()
     spectrum->setBounds (top);
 
     r.removeFromTop (12);
+    rowsArea = r;
+    if (eqView != nullptr)
+        eqView->setBounds (r);
     const int gap = 10;
     const int rowH = (r.getHeight() - gap) / 2;
     auto layoutRow = [gap] (Rectangle<int> area, std::vector<std::unique_ptr<ModulePanel>>& panels, std::vector<int> units)

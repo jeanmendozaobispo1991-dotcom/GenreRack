@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BassDsp.h"
+#include "EqEight.h"
 #include <atomic>
 
 struct FactoryPreset
@@ -56,6 +57,10 @@ public:
     juce::AbstractFifo scopeFifo { scopeSize };
     double getSampleRateForDisplay() const { return sr; }
 
+    // Salida del EQ (mono) para el analizador detrás de la curva del EQ
+    std::array<float, scopeSize> eqScopeData {};
+    juce::AbstractFifo eqScopeFifo { scopeSize };
+
 private:
     float p (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
     bool on (const char* id) const { return p (id) > 0.5f; }
@@ -78,8 +83,8 @@ private:
     bassdsp::Clipper clipper;
     bassdsp::Limiter limiter;
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> subDelay { 8192 }, dryDelay { 8192 };
-    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>> eqLow, eqPeak, eqHigh;
-    float lastLow = -1, lastPf = -1, lastPg = -99, lastPq = -1, lastHigh = -1;
+    eq8::Processor eqEight;
+    std::unique_ptr<eq8::ParamRefs> eqRefs;
 
     double lfoPhase = 0.0;
     float scEnv = 0.0f, scLp = 0.0f;

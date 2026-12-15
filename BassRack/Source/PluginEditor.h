@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
-#include "Visuals.h"
+#include "EqEightUi.h"
 
 class RackLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -10,6 +10,8 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end,
                            juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
@@ -31,6 +33,7 @@ public:
     void addChoice (const juce::String& id, const juce::String& label);
     void addToggle (const juce::String& id, const juce::String& label);
     void setDisplay (std::unique_ptr<ui::Display> d);
+    void addExtra (juce::Component& c, int height);
     void refreshPower (bool force = false);
     void repaintDisplay() { if (display) display->repaint(); }
 
@@ -60,6 +63,7 @@ private:
     std::vector<Knob> knobs;
     std::vector<Choice> choices;
     std::vector<Toggle> toggles;
+    std::vector<std::pair<juce::Component*, int>> extras;
 };
 
 //==============================================================================
@@ -97,6 +101,9 @@ private:
 
     std::unique_ptr<ui::SpectrumDisplay> spectrum;
     std::unique_ptr<ui::OutputMeter> meter;
+    std::unique_ptr<ui::EqEightView> eqView;
+    juce::TextButton openEq { "ABRIR EQ EIGHT" };
+    juce::Rectangle<int> rowsArea;
     std::unique_ptr<ModulePanel> globalPanel;
     std::vector<std::unique_ptr<ModulePanel>> row1, row2;
 
