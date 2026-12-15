@@ -66,7 +66,10 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 
 ## EQ de 8 bandas (estilo EQ Eight)
 
-Pulsa **ABRIR EQ EIGHT** en el módulo 7 para ver el editor grande.
+Pulsa **ABRIR EQ EIGHT** en el módulo 7 para ver el editor. Igual que EQ Eight en su vista
+normal: gráfico grande, fila de 8 bandas (arriba enciendes/apagas con el icono del filtro, abajo
+seleccionas con el número) y un solo juego de perillas Tipo / Freq / Gain / Q para la banda
+seleccionada. A la izquierda: Modo, Edit, Adaptive Q, Scale, Gain, Oversampling y Analyze.
 
 - **8 bandas**, cada una con encendido propio y 8 respuestas: Low cut 48, Low cut 12, Low shelf,
   Campana, Notch, High shelf, High cut 12 y High cut 48 (dB/oct).

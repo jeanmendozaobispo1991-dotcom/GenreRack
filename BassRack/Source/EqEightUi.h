@@ -22,6 +22,8 @@ public:
 
     bool analyze = true;
     int editSet = 0;
+    int selected = 0;
+    std::function<void (int)> onSelect;
 
     void paint (Graphics& g) override
     {
@@ -118,7 +120,7 @@ public:
         }
 
         // Info de la banda activa
-        const int info = selected >= 0 ? selected : hover;
+        const int info = hover >= 0 ? hover : selected;
         if (info >= 0)
         {
             const auto& band = prm.sets[(size_t) editSet][(size_t) info];
@@ -131,8 +133,7 @@ public:
         }
         g.setColour (col::muted.withAlpha (0.8f));
         g.setFont (Fonts::make (10.5f, 1));
-        g.drawText ("ARRASTRA: FREQ / GANANCIA   |   ALT + ARRASTRA O RUEDA: Q   |   DOBLE CLIC: ON / OFF",
-                    plot.reduced (8.0f, 4.0f), Justification::topRight);
+        g.drawText ("ALT + ARRASTRAR = Q   |   DOBLE CLIC = ON / OFF", plot.reduced (8.0f, 4.0f), Justification::topRight);
     }
 
     void mouseMove (const MouseEvent& e) override
@@ -144,8 +145,11 @@ public:
 
     void mouseDown (const MouseEvent& e) override
     {
-        selected = hit (e.position);
-        if (selected < 0) { repaint(); return; }
+        const int h = hit (e.position);
+        dragging = false;
+        if (h < 0) return;
+        selected = h;
+        if (onSelect) onSelect (h);
         const auto prm = refs.read();
         const auto& band = prm.sets[(size_t) editSet][(size_t) selected];
         startQ = band.q;
@@ -255,176 +259,153 @@ private:
     BassRackProcessor& proc;
     Analyser& analyser;
     eq8::ParamRefs refs;
-    int selected = -1, hover = -1;
+    int hover = -1;
     bool dragging = false;
     float startQ = 0.71f, startY = 0.0f;
 };
 
 //==============================================================================
-class EqBandStrip : public Component
+// Icono de la forma de cada filtro, calculado con la respuesta real
+inline void drawFilterIcon (Graphics& g, Rectangle<float> r, int type, Colour c)
+{
+    const auto d = eq8::design (type, 1000.0f, eq8::hasGain (type) ? 9.0f : 0.0f, type == eq8::notch ? 2.0f : 1.2f, false, 48000.0);
+    Path p;
+    for (int i = 0; i <= 40; ++i)
+    {
+        const float n = (float) i / 40.0f;
+        const float db = jlimit (-18.0f, 12.0f, bassdsp::gainToDb (eq8::magnitude (d, 40.0 * std::pow (500.0, (double) n), 48000.0)));
+        const float y = jmap (db, 12.0f, -18.0f, r.getY(), r.getBottom());
+        if (i == 0) p.startNewSubPath (r.getX(), y); else p.lineTo (r.getX() + n * r.getWidth(), y);
+    }
+    g.setColour (c);
+    g.strokePath (p, PathStrokeType (1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+}
+
+//==============================================================================
+// Fila de 8 bandas: arriba el interruptor con el icono del filtro, abajo el número para seleccionarla
+class BandRow : public Component
 {
 public:
-    EqBandStrip (AudioProcessorValueTreeState& s, int band) : state (s), b (band), colour (eqBandColour (band))
-    {
-        onBtn.setColour (ToggleButton::tickColourId, colour);
-        addAndMakeVisible (onBtn);
-        type.addItemList (eq8::typeNames(), 1);
-        addAndMakeVisible (type);
-        for (auto* k : { &freq, &gain, &q })
-        {
-            k->setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-            k->setTextBoxStyle (Slider::TextBoxBelow, false, 72, 15);
-            k->setColour (Slider::rotarySliderFillColourId, colour);
-            k->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-            k->setMouseDragSensitivity (220);
-            addAndMakeVisible (*k);
-        }
-        for (auto* l : { &fl, &gl, &ql })
-        {
-            l->setFont (Fonts::make (10.0f, 1));
-            l->setColour (Label::textColourId, col::muted);
-            l->setJustificationType (Justification::centred);
-            addAndMakeVisible (*l);
-        }
-        fl.setText ("FREQ", dontSendNotification);
-        gl.setText ("GAIN", dontSendNotification);
-        ql.setText ("Q", dontSendNotification);
-        bind (0);
-    }
+    BandRow (AudioProcessorValueTreeState& s) : state (s) {}
 
-    void bind (int set)
-    {
-        if (set == boundSet) return;
-        boundSet = set;
-        aOn.reset(); aType.reset(); aF.reset(); aG.reset(); aQ.reset();
-        aOn = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (state, eq8::id (set, b, "On"), onBtn);
-        aType = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (state, eq8::id (set, b, "Type"), type);
-        aF = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (state, eq8::id (set, b, "Freq"), freq);
-        aG = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (state, eq8::id (set, b, "Gain"), gain);
-        aQ = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (state, eq8::id (set, b, "Q"), q);
-        freq.setDoubleClickReturnValue (true, eq8::bandDefault (b).freq);
-        gain.setDoubleClickReturnValue (true, 0.0);
-        q.setDoubleClickReturnValue (true, 0.71);
-    }
-
-    void refresh()
-    {
-        const bool on = onBtn.getToggleState();
-        const bool g = eq8::hasGain (type.getSelectedItemIndex());
-        for (auto* c : std::initializer_list<Component*> { &type, &freq, &q, &fl, &ql })
-            c->setAlpha (on ? 1.0f : 0.4f);
-        gain.setEnabled (g);
-        gain.setAlpha (on && g ? 1.0f : 0.25f);
-        gl.setAlpha (on && g ? 1.0f : 0.25f);
-        if (on != lastOn) { lastOn = on; repaint(); }
-    }
+    int editSet = 0, selected = 0;
+    std::function<void (int)> onSelect;
 
     void paint (Graphics& g) override
     {
-        auto r = getLocalBounds().toFloat();
-        g.setColour (col::panelHi);
-        g.fillRoundedRectangle (r, 8.0f);
-        g.setColour (colour.withAlpha (lastOn ? 0.9f : 0.25f));
-        g.fillRoundedRectangle (r.removeFromTop (3.0f).reduced (8.0f, 0.0f), 1.5f);
-        g.setColour (lastOn ? colour : col::muted);
-        g.setFont (Fonts::make (18.0f, 2));
-        g.drawText (String (b + 1), 10, 8, 24, 22, Justification::centredLeft);
+        const float w = (float) getWidth() / (float) eq8::numBands;
+        for (int b = 0; b < eq8::numBands; ++b)
+        {
+            auto cell = Rectangle<float> (w * (float) b, 0.0f, w, (float) getHeight()).reduced (3.0f, 0.0f);
+            const bool on = val (b, "On") > 0.5f;
+            const int type = (int) val (b, "Type");
+            const auto c = eqBandColour (b);
+            auto top = cell.removeFromTop (cell.getHeight() * 0.58f);
+            g.setColour (on ? c.withAlpha (0.22f) : col::track);
+            g.fillRoundedRectangle (top, 5.0f);
+            if (on)
+            {
+                g.setColour (c.withAlpha (0.7f));
+                g.drawRoundedRectangle (top.reduced (0.5f), 5.0f, 1.0f);
+            }
+            drawFilterIcon (g, top.reduced (8.0f, 7.0f), type, on ? c : col::muted);
+            cell.removeFromTop (4.0f);
+            const bool sel = b == selected;
+            g.setColour (sel ? c : col::panelHi.brighter (0.1f));
+            g.fillRoundedRectangle (cell, 5.0f);
+            g.setColour (sel ? col::bg : (on ? col::text : col::muted));
+            g.setFont (Fonts::make (14.0f, 2));
+            g.drawText (String (b + 1), cell, Justification::centred);
+        }
     }
 
-    void resized() override
+    void mouseDown (const MouseEvent& e) override
     {
-        auto r = getLocalBounds().reduced (8, 6);
-        auto top = r.removeFromTop (26);
-        top.removeFromLeft (26);
-        onBtn.setBounds (top.removeFromLeft (40));
-        r.removeFromTop (4);
-        type.setBounds (r.removeFromTop (24));
-        r.removeFromTop (6);
-        auto fr = r.removeFromTop (r.getHeight() / 2);
-        fl.setBounds (fr.removeFromTop (13));
-        freq.setBounds (fr.withSizeKeepingCentre (jmin (fr.getWidth(), 90), fr.getHeight()));
-        auto left = r.removeFromLeft (r.getWidth() / 2);
-        gl.setBounds (left.removeFromTop (13));
-        gain.setBounds (left);
-        ql.setBounds (r.removeFromTop (13));
-        q.setBounds (r);
+        const float w = (float) getWidth() / (float) eq8::numBands;
+        const int b = jlimit (0, eq8::numBands - 1, (int) (e.position.x / w));
+        if (e.position.y < (float) getHeight() * 0.58f)
+            setParamValue (state, eq8::id (editSet, b, "On"), val (b, "On") > 0.5f ? 0.0f : 1.0f);
+        if (onSelect) onSelect (b);
     }
 
 private:
+    float val (int b, const char* w) const { return state.getRawParameterValue (eq8::id (editSet, b, w))->load(); }
     AudioProcessorValueTreeState& state;
-    int b, boundSet = -1;
-    bool lastOn = true;
-    Colour colour;
-    ToggleButton onBtn;
-    ComboBox type;
-    Slider freq, gain, q;
-    Label fl, gl, ql;
-    std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> aOn;
-    std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> aType;
-    std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> aF, aG, aQ;
 };
 
 //==============================================================================
 class EqEightView : public Component
 {
 public:
-    explicit EqEightView (BassRackProcessor& p) : proc (p), graph (p, analyser)
+    explicit EqEightView (BassRackProcessor& p) : proc (p), graph (p, analyser), bands (p.apvts)
     {
         auto& s = proc.apvts;
         addAndMakeVisible (graph);
+        addAndMakeVisible (bands);
+        graph.onSelect = [this] (int b) { select (b); };
+        bands.onSelect = [this] (int b) { select (b); };
+
         modeBox.addItemList (eq8::modeNames(), 1);
         aMode = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (s, "eqMode", modeBox);
         for (int i = 0; i < 2; ++i)
         {
-            auto& btn = editBtn[i];
-            btn.setClickingTogglesState (false);
-            btn.onClick = [this, i] { setParamValue (proc.apvts, "eqEdit", (float) i); };
-            addAndMakeVisible (btn);
+            editBtn[i].onClick = [this, i] { setParamValue (proc.apvts, "eqEdit", (float) i); };
+            addAndMakeVisible (editBtn[i]);
         }
+        const Colour blue (0xff60a5fa);
         adaptQ.setButtonText ("Adaptive Q");
-        adaptQ.setColour (ToggleButton::tickColourId, Colour (0xff60a5fa));
-        aAdapt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqAdaptQ", adaptQ);
-        oversample.setButtonText ("Oversampling x2");
-        oversample.setColour (ToggleButton::tickColourId, Colour (0xff60a5fa));
-        aOs = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqOversample", oversample);
+        oversample.setButtonText ("Oversampling");
         analyze.setButtonText ("Analyze");
         analyze.setToggleState (true, dontSendNotification);
-        analyze.setColour (ToggleButton::tickColourId, Colour (0xff60a5fa));
         analyze.onClick = [this] { graph.analyze = analyze.getToggleState(); };
+        for (auto* t : { &adaptQ, &oversample, &analyze, &power })
+            t->setColour (ToggleButton::tickColourId, blue);
+        aAdapt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqAdaptQ", adaptQ);
+        aOs = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqOversample", oversample);
         power.setComponentID ("power");
-        power.setColour (ToggleButton::tickColourId, Colour (0xff60a5fa));
         aPower = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqOn", power);
 
         for (auto* sl : { &scale, &gain })
         {
             sl->setSliderStyle (Slider::LinearBar);
-            sl->setTextBoxStyle (Slider::TextBoxLeft, false, 112, 26);
-            sl->setColour (Slider::trackColourId, Colour (0xff60a5fa).withAlpha (0.55f));
-            sl->setColour (Slider::backgroundColourId, col::track.brighter (0.35f));
-            sl->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+            sl->setTextBoxStyle (Slider::TextBoxLeft, false, 110, 24);
+            sl->setColour (Slider::trackColourId, blue.withAlpha (0.55f));
             addAndMakeVisible (*sl);
         }
         aScale = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, "eqScale", scale);
         aGain = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, "eqGain", gain);
         scale.setDoubleClickReturnValue (true, 100.0);
         gain.setDoubleClickReturnValue (true, 0.0);
-        for (auto* l : { &modeL, &scaleL, &gainL })
+
+        // Controles de UNA banda: la seleccionada
+        type.addItemList (eq8::typeNames(), 1);
+        addAndMakeVisible (type);
+        for (auto* k : { &freq, &bGain, &q })
         {
-            l->setFont (Fonts::make (10.0f, 1));
+            k->setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            k->setTextBoxStyle (Slider::TextBoxBelow, false, 80, 17);
+            k->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+            k->setMouseDragSensitivity (240);
+            addAndMakeVisible (*k);
+        }
+        for (auto* l : { &modeL, &scaleL, &gainL, &freqL, &bGainL, &qL, &typeL })
+        {
+            l->setFont (Fonts::make (10.5f, 1));
             l->setColour (Label::textColourId, col::muted);
             addAndMakeVisible (*l);
         }
+        for (auto* l : { &freqL, &bGainL, &qL })
+            l->setJustificationType (Justification::centred);
         modeL.setText ("MODO", dontSendNotification);
         scaleL.setText ("SCALE", dontSendNotification);
         gainL.setText ("GAIN", dontSendNotification);
+        freqL.setText ("FREQ", dontSendNotification);
+        bGainL.setText ("GAIN", dontSendNotification);
+        qL.setText ("Q", dontSendNotification);
         closeBtn.onClick = [this] { setVisible (false); };
         for (auto* c : std::initializer_list<Component*> { &modeBox, &adaptQ, &oversample, &analyze, &power, &closeBtn })
             addAndMakeVisible (c);
-        for (int b = 0; b < eq8::numBands; ++b)
-        {
-            strips[(size_t) b] = std::make_unique<EqBandStrip> (s, b);
-            addAndMakeVisible (*strips[(size_t) b]);
-        }
+        bind();
     }
 
     void tick()
@@ -440,18 +421,25 @@ public:
         static const char* names[3][2] { { "A", "B" }, { "L", "R" }, { "M", "S" } };
         for (int i = 0; i < 2; ++i)
         {
-            editBtn[i].setVisible (mode != eq8::stereo);
+            editBtn[i].setEnabled (mode != eq8::stereo);
+            editBtn[i].setAlpha (mode != eq8::stereo ? 1.0f : 0.35f);
             editBtn[i].setButtonText (names[mode][i]);
-            editBtn[i].setColour (TextButton::buttonColourId, i == set ? Colour (0xff60a5fa) : col::track);
-            editBtn[i].setColour (TextButton::textColourOffId, i == set ? col::bg : col::text);
+            editBtn[i].setColour (TextButton::buttonColourId, i == set && mode != eq8::stereo ? Colour (0xff60a5fa) : col::track);
+            editBtn[i].setColour (TextButton::textColourOffId, i == set && mode != eq8::stereo ? col::bg : col::text);
         }
-        graph.editSet = set;
-        for (auto& st : strips)
+        if (set != editSet)
         {
-            st->bind (set);
-            st->refresh();
+            editSet = set;
+            bind();
         }
+        graph.editSet = bands.editSet = set;
+        const bool g = eq8::hasGain (type.getSelectedItemIndex());
+        bGain.setEnabled (g);
+        bGain.setAlpha (g ? 1.0f : 0.3f);
+        bGainL.setAlpha (g ? 1.0f : 0.3f);
         graph.repaint();
+        bands.repaint();
+        repaint (selArea);
     }
 
     void paint (Graphics& g) override
@@ -465,73 +453,121 @@ public:
         g.drawRoundedRectangle (r.reduced (0.5f), 12.0f, 1.0f);
         g.setColour (col::text);
         g.setFont (Fonts::make (22.0f, 2));
-        g.drawText ("EQ EIGHT", 54, 12, 200, 26, Justification::centredLeft);
-        g.setColour (col::muted);
-        g.setFont (Fonts::make (11.0f));
-        g.drawText ("8 bandas  /  estilo EQ Eight de Ableton", 54, 36, 240, 14, Justification::centredLeft);
-        if (editBtn[0].isVisible())
+        g.drawText ("EQ EIGHT", 56, 14, 200, 26, Justification::centredLeft);
+
+        // Panel lateral y panel de la banda seleccionada
+        for (auto a : { sideArea, selArea })
         {
-            g.setFont (Fonts::make (10.0f, 1));
-            g.drawText ("EDIT", editBtn[0].getX(), 10, 80, 12, Justification::centredLeft);
+            g.setColour (col::screen.withAlpha (0.6f));
+            g.fillRoundedRectangle (a.toFloat(), 8.0f);
         }
+        const auto c = eqBandColour (selected);
+        g.setColour (c);
+        g.setFont (Fonts::make (15.0f, 2));
+        g.drawText ("BANDA " + String (selected + 1), selArea.getX() + 14, selArea.getY() + 10, 120, 20, Justification::centredLeft);
+        g.setFont (Fonts::make (10.5f, 1));
+        g.setColour (col::muted);
+        g.drawText ("EDIT", editLabel, Justification::centredLeft);
     }
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (14, 10);
-        auto header = r.removeFromTop (48);
-        power.setBounds (header.getX() - 2, header.getY() + 4, 34, 34);
-        header.removeFromLeft (300);
-        closeBtn.setBounds (header.removeFromRight (90).withSizeKeepingCentre (90, 30));
-        header.removeFromRight (16);
-        auto colWithLabel = [&header] (int w, Label& l, Component& c)
-        {
-            auto a = header.removeFromLeft (w);
-            l.setBounds (a.removeFromTop (14));
-            c.setBounds (a.removeFromTop (26));
-            header.removeFromLeft (12);
-        };
-        colWithLabel (110, modeL, modeBox);
-        auto edit = header.removeFromLeft (80);
-        edit.removeFromTop (14);
-        editBtn[0].setBounds (edit.removeFromLeft (38).removeFromTop (26));
-        edit.removeFromLeft (4);
-        editBtn[1].setBounds (edit.removeFromLeft (38).removeFromTop (26));
-        header.removeFromLeft (12);
-        colWithLabel (112, scaleL, scale);
-        colWithLabel (112, gainL, gain);
-        auto toggles = header;
-        toggles.removeFromTop (14);
-        adaptQ.setBounds (toggles.removeFromLeft (122).removeFromTop (26));
-        oversample.setBounds (toggles.removeFromLeft (150).removeFromTop (26));
-        analyze.setBounds (toggles.removeFromLeft (110).removeFromTop (26));
-
+        auto r = getLocalBounds().reduced (16, 12);
+        auto header = r.removeFromTop (40);
+        power.setBounds (header.getX() - 4, header.getY() + 2, 34, 34);
+        closeBtn.setBounds (header.removeFromRight (100).withSizeKeepingCentre (100, 30));
         r.removeFromTop (8);
-        graph.setBounds (r.removeFromTop (330));
-        r.removeFromTop (10);
-        const int gap = 8;
-        const int w = (r.getWidth() - gap * (eq8::numBands - 1)) / eq8::numBands;
-        for (int b = 0; b < eq8::numBands; ++b)
+
+        // Columna izquierda: modo y globales (como en Ableton)
+        sideArea = r.removeFromLeft (190);
+        auto side = sideArea.reduced (12, 12);
+        auto put = [&side] (Label& l, Component& c, int h)
         {
-            strips[(size_t) b]->setBounds (r.removeFromLeft (b == eq8::numBands - 1 ? r.getWidth() : w));
-            r.removeFromLeft (gap);
+            l.setBounds (side.removeFromTop (14));
+            c.setBounds (side.removeFromTop (h));
+            side.removeFromTop (12);
+        };
+        put (modeL, modeBox, 26);
+        editLabel = side.removeFromTop (14);
+        auto e = side.removeFromTop (26);
+        editBtn[0].setBounds (e.removeFromLeft (e.getWidth() / 2 - 3));
+        e.removeFromLeft (6);
+        editBtn[1].setBounds (e);
+        side.removeFromTop (16);
+        adaptQ.setBounds (side.removeFromTop (26));
+        side.removeFromTop (12);
+        put (scaleL, scale, 24);
+        put (gainL, gain, 24);
+        oversample.setBounds (side.removeFromTop (26));
+        side.removeFromTop (8);
+        analyze.setBounds (side.removeFromTop (26));
+
+        r.removeFromLeft (12);
+        // Abajo: fila de bandas + controles de la banda seleccionada
+        auto bottom = r.removeFromBottom (150);
+        r.removeFromBottom (12);
+        graph.setBounds (r);
+
+        selArea = bottom.removeFromRight (380);
+        bottom.removeFromRight (12);
+        bands.setBounds (bottom);
+
+        auto sel = selArea.reduced (14, 10);
+        sel.removeFromTop (24);
+        auto typeRow = sel.removeFromLeft (120);
+        typeL.setBounds (typeRow.removeFromTop (14));
+        type.setBounds (typeRow.removeFromTop (26));
+        sel.removeFromLeft (8);
+        const int kw = sel.getWidth() / 3;
+        for (auto [k, l] : { std::pair<Slider*, Label*> { &freq, &freqL }, { &bGain, &bGainL }, { &q, &qL } })
+        {
+            auto cell = sel.removeFromLeft (kw);
+            l->setBounds (cell.removeFromTop (14));
+            k->setBounds (cell);
         }
     }
 
 private:
+    void select (int b)
+    {
+        selected = b;
+        graph.selected = bands.selected = b;
+        bind();
+        repaint();
+    }
+
+    void bind()
+    {
+        auto& s = proc.apvts;
+        aType.reset(); aF.reset(); aG.reset(); aQ.reset();
+        aType = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (s, eq8::id (editSet, selected, "Type"), type);
+        aF = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, eq8::id (editSet, selected, "Freq"), freq);
+        aG = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, eq8::id (editSet, selected, "Gain"), bGain);
+        aQ = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (s, eq8::id (editSet, selected, "Q"), q);
+        freq.setDoubleClickReturnValue (true, eq8::bandDefault (selected).freq);
+        bGain.setDoubleClickReturnValue (true, 0.0);
+        q.setDoubleClickReturnValue (true, 0.71);
+        const auto c = eqBandColour (selected);
+        for (auto* k : { &freq, &bGain, &q })
+            k->setColour (Slider::rotarySliderFillColourId, c);
+        typeL.setText ("TIPO", dontSendNotification);
+    }
+
     BassRackProcessor& proc;
     Analyser analyser;
     EqGraph graph;
-    ComboBox modeBox;
+    BandRow bands;
+    int selected = 0, editSet = 0;
+    Rectangle<int> sideArea, selArea, editLabel;
+    ComboBox modeBox, type;
     TextButton editBtn[2];
     ToggleButton adaptQ, oversample, analyze, power;
-    Slider scale, gain;
-    Label modeL, scaleL, gainL;
+    Slider scale, gain, freq, bGain, q;
+    Label modeL, scaleL, gainL, freqL, bGainL, qL, typeL;
     TextButton closeBtn { "CERRAR" };
-    std::array<std::unique_ptr<EqBandStrip>, eq8::numBands> strips;
-    std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> aMode;
+    std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> aMode, aType;
     std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> aAdapt, aOs, aPower;
-    std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> aScale, aGain;
+    std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> aScale, aGain, aF, aG, aQ;
 };
 
 } // namespace ui
