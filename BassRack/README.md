@@ -25,7 +25,7 @@ Entrada ─► 1 SPLIT ─┬─ medios ─► 2 DRIVE ─► 3 FORMANT ─► 4
 | 4 | Multibanda OTT | Compresión hacia arriba y hacia abajo en 3 bandas (88 Hz / 2.5 kHz) con depth, tiempo, arriba, abajo | Preset OTT de Ableton / Xfer OTT |
 | 5 | Dispersor | Hasta 32 filtros all-pass en cadena: rota la fase y da golpe sin subir picos | Kilohearts Disperser (Noisia) |
 | 6 | LFO / Sidechain | Volumen rítmico sincronizado al tempo (6 formas) o ducking con un kick por la entrada sidechain; destino: todo, solo sub o solo medios | Xfer LFO Tool, sidechain al kick |
-| 7 | EQ Eight | 8 bandas con el flujo de trabajo del EQ Eight de Ableton Live (ver abajo) | Ableton EQ Eight |
+| 7 | EQ 8 bandas | 8 bandas con las funciones del EQ Eight de Ableton Live (ver abajo) | Ableton EQ Eight |
 | 8 | Clipper | Recorte suave o duro con sobremuestreo x4 | StandardCLIP, KClip |
 | 9 | Limiter | Limitador de picos con lookahead de 1.5 ms y techo | FabFilter Pro-L |
 
@@ -64,13 +64,12 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 | Bus de drop fuerte | OTT ligero + clipper + limitador para el bus de bajos |
 | Sub limpio + mids sucios | La regla de oro: sub mono saturado suave, medios rectificados |
 
-## EQ de 8 bandas (estilo EQ Eight)
+## EQ de 8 bandas (funciones de EQ Eight)
 
-Pulsa **ABRIR EQ EIGHT** en el módulo 7: se abre una ventana compacta con la misma distribución
-que EQ Eight. A la izquierda Freq / Gain / Q de la banda seleccionada; al centro el gráfico con
-una sola curva y los puntos numerados; abajo las 8 casillas (menú del tipo de filtro con icono +
-cuadrito de encendido); a la derecha Mode, Edit, Adapt. Q, Scale y Gain. Arriba, **ANA**
-(analizador) y **HQ** (oversampling x2). Clic fuera de la ventana o en X para cerrarla.
+El módulo 7 tiene el mismo estilo visual que el resto del rack; de EQ Eight se tomaron solo las
+**funciones**. En el panel: gráfico con los puntos de cada banda (arrastrables), botones **1-8**
+para elegir banda (doble clic = encender/apagar), y abajo Tipo, Freq, Gain y Q de la banda
+elegida, más Modo, Edit, Adapt. Q, HQ, Analyze, Scale y Salida.
 
 - **8 bandas**, cada una con encendido propio y 8 respuestas: Low cut 48, Low cut 12, Low shelf,
   Campana, Notch, High shelf, High cut 12 y High cut 48 (dB/oct).

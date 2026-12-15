@@ -101,9 +101,7 @@ private:
 
     std::unique_ptr<ui::SpectrumDisplay> spectrum;
     std::unique_ptr<ui::OutputMeter> meter;
-    std::unique_ptr<ui::EqEightView> eqView;
-    juce::TextButton openEq { "ABRIR EQ EIGHT" };
-    juce::Rectangle<int> rowsArea;
+    std::unique_ptr<ui::EqModule> eqModule;
     std::unique_ptr<ModulePanel> globalPanel;
     std::vector<std::unique_ptr<ModulePanel>> row1, row2;
 

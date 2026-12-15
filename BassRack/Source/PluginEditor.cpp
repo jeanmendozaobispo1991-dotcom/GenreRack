@@ -352,6 +352,7 @@ void ModulePanel::resized()
         t.b->setBounds (r.removeFromTop (26).reduced (2, 2));
     for (auto& [c, h] : extras)
     {
+        if (h < 0) { c->setBounds (r); return; } // ocupa todo el espacio restante
         c->setBounds (r.removeFromTop (h).reduced (3, 2));
         r.removeFromTop (4);
     }
@@ -432,14 +433,9 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     lfo->addKnob ("duckSens", "SC umbral");
     lfo->addKnob ("duckRelease", "SC release");
 
-    auto eq = make ("EQ EIGHT", "8 bandas al estilo del EQ Eight de Ableton", "eqOn", kAcc[6], 2);
-    eq->setDisplay (std::make_unique<ui::EqDisplay> (proc, kAcc[6]));
-    eq->addChoice ("eqMode", "Modo");
-    openEq.setColour (TextButton::buttonColourId, kAcc[6].withAlpha (0.25f));
-    openEq.onClick = [this] { eqView->setVisible (true); eqView->toFront (false); };
-    eq->addExtra (openEq, 34);
-    eq->addKnob ("eqScale", "Scale");
-    eq->addKnob ("eqGain", "Gain");
+    auto eq = make ("EQ 8 BANDAS", "Funciones del EQ Eight de Ableton", "eqOn", kAcc[6], 1);
+    eqModule = std::make_unique<ui::EqModule> (proc, kAcc[6]);
+    eq->addExtra (*eqModule, -1);
 
     auto clip = make ("CLIPPER", "Recorte x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
     clip->setDisplay (std::make_unique<ui::ClipDisplay> (proc, kAcc[7]));
@@ -498,9 +494,6 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     for (auto* c : std::initializer_list<Component*> { &presetBox, &prevBtn, &nextBtn, &presetInfo })
         content.addAndMakeVisible (c);
 
-    eqView = std::make_unique<ui::EqEightView> (proc);
-    content.addChildComponent (*eqView);
-
     layoutContent();
 
     setResizable (true, true);
@@ -530,7 +523,7 @@ void BassRackEditor::timerCallback()
 {
     spectrum->pull();
     spectrum->repaint();
-    eqView->tick();
+    eqModule->tick();
     meter->repaint();
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
@@ -584,9 +577,6 @@ void BassRackEditor::layoutContent()
     spectrum->setBounds (top);
 
     r.removeFromTop (12);
-    rowsArea = r;
-    if (eqView != nullptr)
-        eqView->setBounds (r);
     const int gap = 10;
     const int rowH = (r.getHeight() - gap) / 2;
     auto layoutRow = [gap] (Rectangle<int> area, std::vector<std::unique_ptr<ModulePanel>>& panels, std::vector<int> units)
@@ -603,7 +593,7 @@ void BassRackEditor::layoutContent()
     };
     layoutRow (r.removeFromTop (rowH), row1, { 1, 1, 1, 1, 1 });
     r.removeFromTop (gap);
-    layoutRow (r, row2, { 2, 1, 1, 1 });
+    layoutRow (r, row2, { 3, 3, 2, 2 });
 }
 
 void BassRackEditor::resized()

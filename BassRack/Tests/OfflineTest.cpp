@@ -37,9 +37,6 @@ int main (int argc, char** argv)
             set ("eqOn", 1); set ("eqA1On", 1); set ("eqA1Freq", 35); set ("eqA2Gain", 3.5f);
             set ("eqA4Gain", -5); set ("eqA4Q", 3); set ("eqA5Type", 4); set ("eqA5Freq", 1600); set ("eqA5Q", 6);
             set ("eqA7Gain", 2.5f); set ("eqA8On", 1); set ("eqA8Type", 7); set ("eqA8Freq", 14000);
-            for (auto* c : ed->getChildren())
-                for (auto* cc : c->getChildren())
-                    if (auto* v = dynamic_cast<ui::EqEightView*> (cc)) v->setVisible (true);
         }
         MessageManager::getInstance()->runDispatchLoopUntil (400); // deja correr el timer de la interfaz
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
