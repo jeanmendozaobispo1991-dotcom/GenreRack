@@ -404,11 +404,12 @@ public:
         auto yOf = [r] (float db) { return jmap (jlimit (-18.0f, 18.0f, db), 18.0f, -18.0f, r.getY(), r.getBottom()); };
         for (int set = two ? 1 : 0; set >= 0; --set)
         {
+            const eq8::CurveDesigns cd (prm, set, sr);
             Path p;
             for (int i = 0; i <= 140; ++i)
             {
                 const float n = (float) i / 140.0f;
-                const float y = yOf (bassdsp::gainToDb (eq8::curveMagnitude (prm, set, 20.0 * std::pow (1000.0, (double) n), sr)));
+                const float y = yOf (bassdsp::gainToDb (cd.magnitudeAt (20.0 * std::pow (1000.0, (double) n))));
                 if (i == 0) p.startNewSubPath (r.getX(), y); else p.lineTo (r.getX() + n * r.getWidth(), y);
             }
             strokeCurve (g, p, r, set == 0 ? accent : col::muted, r.getCentreY(), set == 0);

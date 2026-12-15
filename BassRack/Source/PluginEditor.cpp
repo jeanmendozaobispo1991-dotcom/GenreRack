@@ -192,10 +192,10 @@ void RackLookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, i
     g.strokePath (arrow, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
 }
 
-void RackLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool hi, bool down)
+void RackLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour& base, bool hi, bool down)
 {
     auto r = b.getLocalBounds().toFloat();
-    g.setColour (down ? kAcc[1] : (hi ? col::track.brighter (0.25f) : col::track));
+    g.setColour (down ? base.brighter (0.35f) : (hi ? base.brighter (0.15f) : base));
     g.fillRoundedRectangle (r, 5.0f);
 }
 

@@ -67,9 +67,35 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 ## EQ de 8 bandas (funciones de EQ Eight)
 
 El módulo 7 tiene el mismo estilo visual que el resto del rack; de EQ Eight se tomaron solo las
-**funciones**. En el panel: gráfico con los puntos de cada banda (arrastrables), botones **1-8**
-para elegir banda (doble clic = encender/apagar), y abajo Tipo, Freq, Gain y Q de la banda
-elegida, más Modo, Edit, Adapt. Q, HQ, Analyze, Scale y Salida.
+**funciones**. En el panel: gráfico con los puntos de cada banda, botones **1-8** para elegir banda
+(doble clic = encender/apagar), y abajo Tipo, Freq, Gain y Q de la banda elegida, más Modo, Edit,
+Adapt. Q, HQ, Scale y Salida. Sobre el gráfico: **ANA** (analizador) y **AUD** (Audition).
+
+Edición en el gráfico (como en el manual de EQ Eight):
+- Arrastrar un punto: frecuencia y ganancia. En los cortes y el notch, que no tienen ganancia,
+  el arrastre vertical cambia la **Q**.
+- **Alt + arrastrar** o la **rueda**: Q.
+- Arrastrar en una zona vacía dibuja un **recuadro** que selecciona varios puntos; luego se
+  mueven todos juntos.
+- **Flechas**: izquierda/derecha = frecuencia, arriba/abajo = ganancia (o Q en cortes).
+  Con **Shift** los pasos son más grandes.
+- **AUD (Audition)**: mientras mantienes presionado un punto, escuchas solo esa banda
+  (en campana y notch, la zona de frecuencias que toca).
+
+Calidad de audio:
+- Filtros **analog-matched híbridos** en doble precisión: cada banda se diseña de dos formas
+  (clásica RBJ y ajustada al filtro analógico) y se usa la más precisa. Así se elimina casi todo el
+  "cramping" de agudos sin necesitar HQ.
+- **Transición suave** (~15 ms) al mover o automatizar Freq, Gain y Q: sin clics ni "zipper".
+
+| Filtro (44.1 kHz) | Error antes | Error ahora |
+|---|---|---|
+| Campana +6 dB, 10 kHz | 1.96 dB | 0.26 dB |
+| Campana +6 dB, 15 kHz | 3.94 dB | 0.46 dB |
+| Campana -9 dB, 12 kHz, Q2 | 2.85 dB | 0.66 dB |
+| High shelf +6 dB, 10 kHz | 0.72 dB | 0.07 dB |
+| High cut 12, 12 kHz | 21.5 dB | 0.55 dB |
+| Low cut 12, 10 kHz, Q2 | 3.33 dB | 0.76 dB |
 
 - **8 bandas**, cada una con encendido propio y 8 respuestas: Low cut 48, Low cut 12, Low shelf,
   Campana, Notch, High shelf, High cut 12 y High cut 48 (dB/oct).
@@ -79,8 +105,6 @@ elegida, más Modo, Edit, Adapt. Q, HQ, Analyze, Scale y Salida.
 - **Scale**: escala la ganancia de todas las bandas que tienen ganancia (shelf y campana).
 - **Gain**: nivel de salida del EQ.
 - **HQ** (oversampling x2) y **ANA** (espectro de la salida del EQ detrás de la curva).
-- En el gráfico: arrastra un punto para cambiar frecuencia y ganancia, **Alt + arrastrar** o la
-  **rueda** del mouse para la Q.
 
 Rangos usados: frecuencia 10 Hz a 22 kHz, ganancia ±15 dB, Q 0.1 a 18, Scale ±200 %. El manual
 de Ableton no publica sus rangos exactos, así que estos son propios.

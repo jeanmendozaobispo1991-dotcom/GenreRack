@@ -190,6 +190,58 @@ int main (int argc, char** argv)
         std::printf ("  %-36s esperado %6.1f dB  medido %6.2f dB  %s\n", c.name, c.expect, got, ok ? "OK" : "FALLO");
     }
 
+    // ---- Audition: campana en 1 kHz, se escucha solo esa zona ----
+    {
+        auto withAudition = [&] (float f) { return measure ([&] { set ("eqOn", 1); set ("eqA5Gain", 6); proc.eqAudition.store (4); }, f, false); };
+        const float at1k = withAudition (1000.0f), at100 = withAudition (100.0f);
+        proc.eqAudition.store (-1);
+        const bool ok = std::abs (at1k) < 0.5f && at100 < -15.0f;
+        allOk &= ok;
+        std::printf ("  %-36s 1 kHz %6.2f dB  100 Hz %6.2f dB  %s\n", "Audition banda 5 (campana 1 kHz)", at1k, at100, ok ? "OK" : "FALLO");
+    }
+
+    // ---- Precisión en agudos: EQ nuevo (hibrido) vs RBJ clasico, frente al analogico ideal ----
+    std::printf ("\nPrecision en agudos a %.0f Hz (error maximo vs filtro analogico, 20 Hz - 20 kHz):\n", sr);
+    struct Acc { const char* name; int type; float f, g, q; };
+    float worstOld = 0, worstNew = 0;
+    for (auto& a : std::vector<Acc> { { "Campana +6 dB 10 kHz Q1", eq8::peak, 10000, 6, 1 }, { "Campana +6 dB 15 kHz Q1", eq8::peak, 15000, 6, 1 },
+                                      { "Campana -9 dB 12 kHz Q2", eq8::peak, 12000, -9, 2 }, { "High shelf +6 dB 10 kHz", eq8::highShelf, 10000, 6, 0.71f },
+                                      { "Low shelf +6 dB 8 kHz", eq8::lowShelf, 8000, 6, 0.71f }, { "High cut 12 en 12 kHz", eq8::highCut12, 12000, 0, 0.71f },
+                                      { "Low cut 12 en 10 kHz Q2", eq8::lowCut12, 10000, 0, 2 } })
+    {
+        const auto kind = a.type == eq8::peak ? eq8::Rbj::peak : a.type == eq8::highShelf ? eq8::Rbj::highShelf
+                        : a.type == eq8::lowShelf ? eq8::Rbj::lowShelf : a.type == eq8::highCut12 ? eq8::Rbj::lp : eq8::Rbj::hp;
+        const auto proto = eq8::analogProto (kind, a.q, a.g);
+        const float eOld = (float) eq8::designError (eq8::rbj (kind, a.f, a.q, a.g, sr), proto, a.f, sr);
+        const float eNew = (float) eq8::designError (eq8::design (a.type, a.f, a.g, a.q, false, sr).s[0], proto, a.f, sr);
+        worstOld = jmax (worstOld, eOld); worstNew = jmax (worstNew, eNew);
+        std::printf ("  %-30s antes %5.2f dB   ahora %5.2f dB\n", a.name, eOld, eNew);
+    }
+    allOk &= worstNew <= worstOld;
+
+    // ---- CPU: 8 bandas encendidas moviendose en cada bloque (peor caso) ----
+    {
+        proc.setCurrentProgram (0);
+        set ("eqOn", 1);
+        for (int b = 0; b < 8; ++b) { set (eq8::id (0, b, "On").toRawUTF8(), 1); set (eq8::id (0, b, "Gain").toRawUTF8(), 3); }
+        proc.prepareToPlay (sr, prepBlock);
+        AudioBuffer<float> b (jmax (2, nCh), block);
+        MidiBuffer m;
+        Random rnd (1);
+        const int secs = 5;
+        const auto t0 = Time::getMillisecondCounterHiRes();
+        for (int start = 0; start < (int) sr * secs; start += block)
+        {
+            for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                for (int i = 0; i < block; ++i) b.setSample (ch, i, rnd.nextFloat() * 0.2f - 0.1f);
+            for (int k = 0; k < 8; ++k)
+                set (eq8::id (0, k, "Freq").toRawUTF8(), 100.0f * std::pow (100.0f, rnd.nextFloat()));
+            proc.processBlock (b, m);
+        }
+        const double ms = Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("\nCPU peor caso (8 bandas moviendose sin parar, plugin completo): %.1f %% de un nucleo\n", 100.0 * ms / (secs * 1000.0));
+    }
+
     std::printf (allOk ? "\nTODO OK\n" : "\nHAY FALLOS\n");
     return allOk ? 0 : 1;
 }

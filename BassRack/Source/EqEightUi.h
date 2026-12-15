@@ -15,13 +15,23 @@ inline void setParamValue (AudioProcessorValueTreeState& s, const String& pid, f
 }
 
 //==============================================================================
+// Gráfico interactivo:
+//  - arrastrar un punto: frecuencia y ganancia (en cortes y notch, vertical = Q)
+//  - Alt + arrastrar o rueda: Q
+//  - arrastrar en vacío: recuadro para seleccionar varios puntos y moverlos juntos
+//  - flechas: izquierda/derecha = frecuencia, arriba/abajo = ganancia (o Q); Shift = pasos grandes
+//  - Audition: mientras mantienes presionado un punto, se escucha solo esa banda
 class EqGraph : public Component
 {
 public:
-    EqGraph (BassRackProcessor& p, Analyser& a, Colour acc) : proc (p), analyser (a), refs (p.apvts), accent (acc) {}
+    EqGraph (BassRackProcessor& p, Analyser& a, Colour acc) : proc (p), analyser (a), refs (p.apvts), accent (acc)
+    {
+        setWantsKeyboardFocus (true);
+    }
 
-    bool analyze = true;
+    bool analyze = true, audition = false;
     int editSet = 0, selected = 0;
+    std::vector<int> multi; // bandas seleccionadas juntas (incluye "selected")
     std::function<void (int)> onSelect;
 
     void paint (Graphics& g) override
@@ -58,11 +68,12 @@ public:
         g.strokePath (p, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
         stroke (g, p, accent, 1.8f);
 
+        const int heard = proc.eqAudition.load();
         for (int b = 0; b < eq8::numBands; ++b)
         {
             if (! prm.sets[(size_t) editSet][(size_t) b].on) continue;
             const auto pos = dotPos (b, prm, plot);
-            const bool sel = b == selected;
+            const bool sel = isSelected (b);
             const float rad = sel ? 8.0f : 6.5f;
             const auto c = eqBandColour (b);
             if (sel)
@@ -70,58 +81,109 @@ public:
                 g.setColour (c.withAlpha (0.3f));
                 g.fillEllipse (pos.x - rad - 3, pos.y - rad - 3, (rad + 3) * 2, (rad + 3) * 2);
             }
+            if (heard == editSet * eq8::numBands + b)
+            {
+                g.setColour (col::text);
+                g.drawEllipse (pos.x - rad - 5, pos.y - rad - 5, (rad + 5) * 2, (rad + 5) * 2, 1.5f);
+            }
             g.setColour (c);
             g.fillEllipse (pos.x - rad, pos.y - rad, rad * 2, rad * 2);
             g.setColour (col::bg);
             g.setFont (Fonts::make (sel ? 11.0f : 9.5f, 2));
             g.drawText (String (b + 1), Rectangle<float> (pos.x - rad, pos.y - rad, rad * 2, rad * 2), Justification::centred);
         }
+
+        if (lassoActive)
+        {
+            auto lr = Rectangle<float> (lassoStart, lassoEnd);
+            g.setColour (accent.withAlpha (0.12f));
+            g.fillRect (lr);
+            g.setColour (accent.withAlpha (0.7f));
+            g.drawRect (lr, 1.0f);
+        }
         g.setColour (col::muted);
         g.setFont (Fonts::make (10.0f, 1));
-        g.drawText (eq8::modeNames()[jlimit (0, 2, prm.mode)], plot.reduced (4.0f, 2.0f), Justification::topRight);
+        g.drawText (eq8::modeNames()[jlimit (0, 2, prm.mode)], plot.reduced (4.0f, 2.0f), Justification::topLeft);
     }
 
     void mouseDown (const MouseEvent& e) override
     {
+        grabKeyboardFocus();
         dragging = false;
         const int h = hit (e.position);
-        if (h < 0) return;
+        if (h < 0)
+        {
+            lassoActive = true;
+            lassoStart = lassoEnd = e.position;
+            return;
+        }
+        if (! isSelected (h))
+            multi = { h };
         selected = h;
         if (onSelect) onSelect (h);
-        startQ = refs.read().sets[(size_t) editSet][(size_t) h].q;
-        startY = e.position.y;
-        for (auto* w : { "Freq", "Gain", "Q" })
-            if (auto* prm = proc.apvts.getParameter (eq8::id (editSet, h, w)))
-                prm->beginChangeGesture();
+        captureStart();
+        startPos = e.position;
+        beginGestures();
         dragging = true;
+        if (audition)
+            proc.eqAudition.store (editSet * eq8::numBands + h);
     }
 
     void mouseDrag (const MouseEvent& e) override
     {
+        if (lassoActive)
+        {
+            lassoEnd = e.position;
+            repaint();
+            return;
+        }
         if (! dragging) return;
         const auto plot = plotArea();
         const auto prm = refs.read();
-        if (e.mods.isAltDown())
+        const float dy = startPos.y - e.position.y;
+        const float dxLog = (e.position.x - startPos.x) / plot.getWidth() * std::log (1000.0f); // en log(Hz)
+        const float dDb = dy / plot.getHeight() * 30.0f;
+        for (size_t i = 0; i < multi.size(); ++i)
         {
-            setParamValue (proc.apvts, eq8::id (editSet, selected, "Q"),
-                           jlimit (0.1f, 18.0f, startQ * std::pow (2.0f, (startY - e.position.y) / 60.0f)));
-            return;
+            const int b = multi[i];
+            const auto& st = start[i];
+            const int type = prm.sets[(size_t) editSet][(size_t) b].type;
+            if (e.mods.isAltDown() || ! eq8::hasGain (type))
+            {
+                // Alt, o cortes / notch (sin ganancia): vertical = Q
+                set (b, "Q", jlimit (0.1f, 18.0f, st.q * std::pow (2.0f, dy / 60.0f)));
+                if (e.mods.isAltDown()) continue;
+            }
+            set (b, "Freq", jlimit (10.0f, 22000.0f, st.freq * std::exp (dxLog)));
+            if (eq8::hasGain (type) && std::abs (prm.scale) > 0.01f)
+                set (b, "Gain", jlimit (-15.0f, 15.0f, st.gain + dDb / prm.scale));
         }
-        startY = e.position.y;
-        startQ = prm.sets[(size_t) editSet][(size_t) selected].q;
-        const float n = jlimit (0.0f, 1.0f, (e.position.x - plot.getX()) / plot.getWidth());
-        setParamValue (proc.apvts, eq8::id (editSet, selected, "Freq"), jlimit (10.0f, 22000.0f, 20.0f * std::pow (1000.0f, n)));
-        if (eq8::hasGain (prm.sets[(size_t) editSet][(size_t) selected].type) && std::abs (prm.scale) > 0.01f)
-            setParamValue (proc.apvts, eq8::id (editSet, selected, "Gain"),
-                           jlimit (-15.0f, 15.0f, jmap (e.position.y, plot.getY(), plot.getBottom(), 15.0f, -15.0f) / prm.scale));
     }
 
     void mouseUp (const MouseEvent&) override
     {
+        proc.eqAudition.store (-1);
+        if (lassoActive)
+        {
+            lassoActive = false;
+            const auto prm = refs.read();
+            const auto plot = plotArea();
+            auto lr = Rectangle<float> (lassoStart, lassoEnd);
+            std::vector<int> found;
+            for (int b = 0; b < eq8::numBands; ++b)
+                if (prm.sets[(size_t) editSet][(size_t) b].on && lr.contains (dotPos (b, prm, plot)))
+                    found.push_back (b);
+            if (! found.empty())
+            {
+                multi = found;
+                selected = found.front();
+                if (onSelect) onSelect (selected);
+            }
+            repaint();
+            return;
+        }
         if (dragging)
-            for (auto* w : { "Freq", "Gain", "Q" })
-                if (auto* prm = proc.apvts.getParameter (eq8::id (editSet, selected, w)))
-                    prm->endChangeGesture();
+            endGestures();
         dragging = false;
     }
 
@@ -130,10 +192,63 @@ public:
         const int h = hit (e.position);
         if (h < 0) return;
         const float q = proc.apvts.getRawParameterValue (eq8::id (editSet, h, "Q"))->load();
-        setParamValue (proc.apvts, eq8::id (editSet, h, "Q"), jlimit (0.1f, 18.0f, q * std::pow (2.0f, w.deltaY * 2.0f)));
+        set (h, "Q", jlimit (0.1f, 18.0f, q * std::pow (2.0f, w.deltaY * 2.0f)));
+    }
+
+    bool keyPressed (const KeyPress& k) override
+    {
+        const bool big = k.getModifiers().isShiftDown();
+        const auto prm = refs.read();
+        auto apply = [&] (auto fn) { captureStart(); beginGestures(); for (size_t i = 0; i < multi.size(); ++i) fn (multi[i], start[i], prm.sets[(size_t) editSet][(size_t) multi[i]].type); endGestures(); };
+        if (k.isKeyCode (KeyPress::leftKey) || k.isKeyCode (KeyPress::rightKey))
+        {
+            const float step = std::pow (2.0f, (big ? 1.0f / 6.0f : 1.0f / 48.0f) * (k.isKeyCode (KeyPress::rightKey) ? 1.0f : -1.0f));
+            apply ([&] (int b, const Start& st, int) { set (b, "Freq", jlimit (10.0f, 22000.0f, st.freq * step)); });
+            return true;
+        }
+        if (k.isKeyCode (KeyPress::upKey) || k.isKeyCode (KeyPress::downKey))
+        {
+            const float sign = k.isKeyCode (KeyPress::upKey) ? 1.0f : -1.0f;
+            apply ([&] (int b, const Start& st, int type)
+            {
+                if (eq8::hasGain (type)) set (b, "Gain", jlimit (-15.0f, 15.0f, st.gain + sign * (big ? 3.0f : 0.5f)));
+                else set (b, "Q", jlimit (0.1f, 18.0f, st.q * std::pow (big ? 1.5f : 1.1f, sign)));
+            });
+            return true;
+        }
+        return false;
     }
 
 private:
+    struct Start { float freq, gain, q; };
+
+    bool isSelected (int b) const { return std::find (multi.begin(), multi.end(), b) != multi.end() || b == selected; }
+    void set (int b, const char* w, float v) { setParamValue (proc.apvts, eq8::id (editSet, b, w), v); }
+
+    void captureStart()
+    {
+        if (multi.empty()) multi = { selected };
+        const auto prm = refs.read();
+        start.clear();
+        for (int b : multi)
+        {
+            const auto& band = prm.sets[(size_t) editSet][(size_t) b];
+            start.push_back ({ band.freq, band.gain, band.q });
+        }
+    }
+    void beginGestures()
+    {
+        for (int b : multi)
+            for (auto* w : { "Freq", "Gain", "Q" })
+                if (auto* prm = proc.apvts.getParameter (eq8::id (editSet, b, w))) prm->beginChangeGesture();
+    }
+    void endGestures()
+    {
+        for (int b : multi)
+            for (auto* w : { "Freq", "Gain", "Q" })
+                if (auto* prm = proc.apvts.getParameter (eq8::id (editSet, b, w))) prm->endChangeGesture();
+    }
+
     Rectangle<float> plotArea() const { return getLocalBounds().toFloat().reduced (6.0f, 5.0f); }
     static float xOf (float f, Rectangle<float> plot) { return plot.getX() + plot.getWidth() * freqToNorm (f); }
     static float yOf (float db, Rectangle<float> plot) { return jmap (jlimit (-15.0f, 15.0f, db), 15.0f, -15.0f, plot.getY(), plot.getBottom()); }
@@ -163,11 +278,12 @@ private:
 
     static Path curve (const eq8::Params& prm, int set, Rectangle<float> plot, double sr)
     {
+        const eq8::CurveDesigns cd (prm, set, sr);
         Path p;
         for (int i = 0; i <= 220; ++i)
         {
             const float n = (float) i / 220.0f;
-            const float y = yOf (bassdsp::gainToDb (eq8::curveMagnitude (prm, set, 20.0 * std::pow (1000.0, (double) n), sr)), plot);
+            const float y = yOf (bassdsp::gainToDb (cd.magnitudeAt (20.0 * std::pow (1000.0, (double) n))), plot);
             if (i == 0) p.startNewSubPath (plot.getX(), y); else p.lineTo (plot.getX() + n * plot.getWidth(), y);
         }
         return p;
@@ -182,8 +298,9 @@ private:
     Analyser& analyser;
     eq8::ParamRefs refs;
     Colour accent;
-    bool dragging = false;
-    float startQ = 0.71f, startY = 0.0f;
+    bool dragging = false, lassoActive = false;
+    Point<float> startPos, lassoStart, lassoEnd;
+    std::vector<Start> start;
 };
 
 //==============================================================================
@@ -266,10 +383,7 @@ public:
         bandOn.setButtonText ("Banda");
         adapt.setButtonText ("Adapt. Q");
         hq.setButtonText ("HQ x2");
-        analyze.setButtonText ("Analyze");
-        analyze.setToggleState (true, dontSendNotification);
-        analyze.onClick = [this] { graph.analyze = analyze.getToggleState(); };
-        for (auto* t : { &bandOn, &adapt, &hq, &analyze })
+        for (auto* t : { &bandOn, &adapt, &hq })
         {
             t->setColour (ToggleButton::tickColourId, accent);
             addAndMakeVisible (*t);
@@ -278,6 +392,16 @@ public:
         aHq = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, "eqOversample", hq);
         bandOn.setTooltip ("Encender / apagar la banda seleccionada (o doble clic en su numero)");
         hq.setTooltip ("Oversampling x2");
+
+        // Botones pequeños sobre el gráfico: analizador y audition
+        anaBtn.setButtonText ("ANA");
+        audBtn.setButtonText ("AUD");
+        anaBtn.setTooltip ("Analizador de espectro detras de la curva");
+        audBtn.setTooltip ("Audition: mientras mantienes presionado un punto, escuchas solo esa banda");
+        anaBtn.onClick = [this] { graph.analyze = ! graph.analyze; };
+        audBtn.onClick = [this] { graph.audition = ! graph.audition; };
+        for (auto* b : { &anaBtn, &audBtn })
+            addAndMakeVisible (*b);
 
         // Perillas
         setupKnob (freq, freqL, "Freq");
@@ -318,6 +442,11 @@ public:
             editBtn[i].setAlpha (mode != eq8::stereo ? 1.0f : 0.4f);
         }
         graph.editSet = chips.editSet = set;
+        for (auto [b, on] : { std::pair<TextButton*, bool> { &anaBtn, graph.analyze }, { &audBtn, graph.audition } })
+        {
+            b->setColour (TextButton::buttonColourId, on ? accent : col::track.withAlpha (0.85f));
+            b->setColour (TextButton::textColourOffId, on ? col::bg : col::muted);
+        }
         const bool g = eq8::hasGain ((int) proc.apvts.getRawParameterValue (eq8::id (editSet, selected, "Type"))->load());
         gain.setEnabled (g);
         gain.setAlpha (g ? 1.0f : 0.35f);
@@ -330,6 +459,8 @@ public:
     {
         auto r = getLocalBounds();
         graph.setBounds (r.removeFromTop (94));
+        audBtn.setBounds (graph.getRight() - 46, graph.getY() + 5, 40, 18);
+        anaBtn.setBounds (graph.getRight() - 90, graph.getY() + 5, 40, 18);
         r.removeFromTop (6);
         chips.setBounds (r.removeFromTop (22));
         r.removeFromTop (6);
@@ -353,8 +484,8 @@ public:
 
         // Interruptores
         auto tg = r.removeFromTop (24);
-        const int tw = tg.getWidth() / 4;
-        for (auto* b : { &bandOn, &adapt, &hq, &analyze })
+        const int tw = tg.getWidth() / 3;
+        for (auto* b : { &bandOn, &adapt, &hq })
             b->setBounds (tg.removeFromLeft (tw).reduced (2, 0));
         r.removeFromTop (2);
 
@@ -396,6 +527,8 @@ private:
     {
         selected = b;
         graph.selected = chips.selected = b;
+        if (std::find (graph.multi.begin(), graph.multi.end(), b) == graph.multi.end())
+            graph.multi = { b };
         bind();
         chips.repaint();
         graph.repaint();
@@ -430,7 +563,8 @@ private:
     int selected = 0, editSet = 0;
     ComboBox type, modeBox;
     TextButton editBtn[2];
-    ToggleButton bandOn, adapt, hq, analyze;
+    ToggleButton bandOn, adapt, hq;
+    TextButton anaBtn, audBtn;
     Slider freq, gain, q, scale, outGain;
     Label typeL, modeL, editL, freqL, gainL, qL, scaleL, outL;
     std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> aMode, aType;

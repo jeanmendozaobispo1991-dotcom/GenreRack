@@ -426,7 +426,7 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         dsp::AudioBlock<float> outBlock (chunk.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
 
         // 7. EQ de 8 bandas (siempre en la ruta: latencia constante)
-        eqEight.process (outBlock, eqRefs->read());
+        eqEight.process (outBlock, eqRefs->read(), eqAudition.load());
         {
             int s1, b1, s2, b2;
             eqScopeFifo.prepareToWrite (n, s1, b1, s2, b2);

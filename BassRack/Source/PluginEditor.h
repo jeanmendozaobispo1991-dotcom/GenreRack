@@ -17,7 +17,7 @@ public:
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
     juce::Font getComboBoxFont (juce::ComboBox&) override { return ui::Fonts::make (13.0f, 1); }
     juce::Font getPopupMenuFont() override { return ui::Fonts::make (14.0f, 1); }
-    juce::Font getTextButtonFont (juce::TextButton&, int) override { return ui::Fonts::make (15.0f, 2); }
+    juce::Font getTextButtonFont (juce::TextButton&, int h) override { return ui::Fonts::make (juce::jmin (15.0f, (float) h * 0.62f), 2); }
     juce::Label* createSliderTextBox (juce::Slider&) override;
 };
 

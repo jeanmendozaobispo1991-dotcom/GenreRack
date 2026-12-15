@@ -49,6 +49,7 @@ public:
     // Medidores para la interfaz
     std::atomic<float> outPeak { 0.0f }, limiterGr { 0.0f }, lfoDisplay { 1.0f };
     std::array<std::atomic<float>, 3> ottGr {};
+    std::atomic<int> eqAudition { -1 }; // set * 8 + banda mientras se mantiene presionado un punto con Audition
     std::atomic<float> lfoPhaseDisp { 0.0f }, vowelDisp { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
 
     // Señal de salida (mono) para el analizador de espectro de la interfaz
