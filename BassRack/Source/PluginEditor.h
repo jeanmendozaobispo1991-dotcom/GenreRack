@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "Visuals.h"
 
 class RackLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -9,12 +10,17 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end,
                            juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
-    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (12.0f)); }
-    juce::Font getPopupMenuFont() override { return juce::Font (juce::FontOptions (13.0f)); }
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return ui::Fonts::make (13.0f, 1); }
+    juce::Font getPopupMenuFont() override { return ui::Fonts::make (14.0f, 1); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return ui::Fonts::make (15.0f, 2); }
+    juce::Label* createSliderTextBox (juce::Slider&) override;
 };
 
 //==============================================================================
-// Panel de un módulo: encendido + título + inspiración + perillas / menús.
+// Panel de un módulo: encendido + título + inspiración + gráfico + controles.
 class ModulePanel : public juce::Component
 {
 public:
@@ -24,12 +30,14 @@ public:
     void addKnob (const juce::String& id, const juce::String& label);
     void addChoice (const juce::String& id, const juce::String& label);
     void addToggle (const juce::String& id, const juce::String& label);
-    void refreshPower();
+    void setDisplay (std::unique_ptr<ui::Display> d);
+    void refreshPower (bool force = false);
+    void repaintDisplay() { if (display) display->repaint(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    juce::String extraText; // texto de medidor opcional (abajo a la derecha)
+    juce::String badge; // número de etapa en la cadena
 
 private:
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -44,41 +52,53 @@ private:
     juce::String title, subtitle;
     juce::Colour accent;
     int cols;
+    bool lastOn = true;
     juce::ToggleButton power;
     std::unique_ptr<BA> powerAtt;
     std::atomic<float>* powerParam = nullptr;
+    std::unique_ptr<ui::Display> display;
     std::vector<Knob> knobs;
     std::vector<Choice> choices;
     std::vector<Toggle> toggles;
 };
 
 //==============================================================================
+// Todo el contenido se dibuja a tamaño de diseño y se escala con la ventana.
+class RackContent : public juce::Component
+{
+public:
+    std::function<void (juce::Graphics&)> painter;
+    void paint (juce::Graphics& g) override { if (painter) painter (g); }
+};
+
 class BassRackEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
+    static constexpr int designW = 1320, designH = 900;
+
     explicit BassRackEditor (BassRackProcessor&);
     ~BassRackEditor() override;
 
-    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
     void timerCallback() override;
     void loadPreset (int index);
+    void layoutContent();
+    void paintContent (juce::Graphics&);
 
     BassRackProcessor& proc;
     RackLookAndFeel lnf;
+    RackContent content;
 
     juce::ComboBox presetBox;
     juce::TextButton prevBtn { "<" }, nextBtn { ">" };
     juce::Label presetInfo;
 
+    std::unique_ptr<ui::SpectrumDisplay> spectrum;
+    std::unique_ptr<ui::OutputMeter> meter;
     std::unique_ptr<ModulePanel> globalPanel;
     std::vector<std::unique_ptr<ModulePanel>> row1, row2;
-    ModulePanel* ottPanel = nullptr;
-    ModulePanel* limPanel = nullptr;
-    ModulePanel* lfoPanel = nullptr;
-    float meter = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BassRackEditor)
 };

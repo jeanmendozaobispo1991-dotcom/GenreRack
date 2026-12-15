@@ -1,97 +1,177 @@
 #include "PluginEditor.h"
 
 using namespace juce;
+namespace col = ui::col;
 
 namespace
 {
-const Colour kBg (0xff0c0c10), kPanel (0xff15151b), kPanelHi (0xff1c1c24), kText (0xffe8e4da),
-    kMuted (0xff8c8c98), kTrack (0xff2a2a33);
 const Colour kAcc[] { Colour (0xff38bdf8), Colour (0xffff5a2a), Colour (0xffe879f9), Colour (0xfffacc15),
                       Colour (0xff34d399), Colour (0xffa78bfa), Colour (0xff60a5fa), Colour (0xfff87171),
-                      Colour (0xfff97316), Colour (0xffe8e4da) };
+                      Colour (0xfff97316), Colour (0xffece8de) };
 }
 
 //==============================================================================
 RackLookAndFeel::RackLookAndFeel()
 {
-    setColour (Slider::textBoxTextColourId, kText);
+    setColour (Slider::textBoxTextColourId, col::text);
     setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-    setColour (Slider::textBoxBackgroundColourId, Colour (0xff101015));
+    setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
     setColour (Slider::textBoxHighlightColourId, kAcc[1].withAlpha (0.4f));
     setColour (Label::outlineColourId, Colours::transparentBlack);
     setColour (Label::outlineWhenEditingColourId, kAcc[1]);
     setColour (TextEditor::outlineColourId, Colours::transparentBlack);
     setColour (TextEditor::focusedOutlineColourId, kAcc[1]);
-    setColour (TextEditor::backgroundColourId, Colour (0xff101015));
-    setColour (ComboBox::backgroundColourId, kTrack);
-    setColour (ComboBox::textColourId, kText);
+    setColour (TextEditor::backgroundColourId, col::screen);
+    setColour (ComboBox::backgroundColourId, col::track);
+    setColour (ComboBox::textColourId, col::text);
     setColour (ComboBox::outlineColourId, Colours::transparentBlack);
-    setColour (ComboBox::arrowColourId, kMuted);
-    setColour (PopupMenu::backgroundColourId, kPanelHi);
-    setColour (PopupMenu::textColourId, kText);
+    setColour (ComboBox::arrowColourId, col::muted);
+    setColour (PopupMenu::backgroundColourId, col::panelHi);
+    setColour (PopupMenu::textColourId, col::text);
     setColour (PopupMenu::highlightedBackgroundColourId, kAcc[1]);
-    setColour (Label::textColourId, kText);
-    setColour (TextButton::buttonColourId, kTrack);
-    setColour (TextButton::textColourOffId, kText);
-    setColour (ToggleButton::textColourId, kText);
+    setColour (PopupMenu::highlightedTextColourId, col::bg);
+    setColour (Label::textColourId, col::text);
+    setColour (TextButton::buttonColourId, col::track);
+    setColour (TextButton::textColourOffId, col::text);
+    setColour (ToggleButton::textColourId, col::text);
     setColour (ToggleButton::tickColourId, kAcc[1]);
-    setColour (ToggleButton::tickDisabledColourId, kMuted);
+    setColour (ToggleButton::tickDisabledColourId, col::muted);
+}
+
+Typeface::Ptr RackLookAndFeel::getTypefaceForFont (const Font& f)
+{
+    auto& fonts = ui::Fonts::get();
+    return f.isBold() ? fonts.bold : fonts.regular;
+}
+
+Label* RackLookAndFeel::createSliderTextBox (Slider& s)
+{
+    auto* l = LookAndFeel_V4::createSliderTextBox (s);
+    l->setFont (ui::Fonts::make (12.5f, 1));
+    l->setColour (Label::outlineColourId, Colours::transparentBlack);
+    l->setColour (Label::backgroundColourId, Colours::transparentBlack);
+    l->setColour (Label::textColourId, col::text);
+    return l;
 }
 
 void RackLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float start,
                                         float end, Slider& s)
 {
     const auto accent = s.findColour (Slider::rotarySliderFillColourId);
-    const auto bounds = Rectangle<int> (x, y, w, h).toFloat().reduced (4.0f);
+    const auto bounds = Rectangle<int> (x, y, w, h).toFloat().reduced (3.0f);
     const float r = jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const auto c = bounds.getCentre();
     const float ang = start + pos * (end - start);
-    const float lw = jmax (2.5f, r * 0.16f);
+    const float arcR = r - 3.0f;
+    const float lw = jmax (2.5f, r * 0.13f);
+
+    // Marcas de escala
+    g.setColour (col::muted.withAlpha (0.35f));
+    for (int i = 0; i <= 10; ++i)
+    {
+        const float a = start + (end - start) * (float) i / 10.0f;
+        const float r0 = arcR + lw * 0.5f + 1.0f, r1 = r0 + 2.5f;
+        g.drawLine (c.x + r0 * std::sin (a), c.y - r0 * std::cos (a), c.x + r1 * std::sin (a), c.y - r1 * std::cos (a), 1.0f);
+    }
 
     Path track;
-    track.addCentredArc (c.x, c.y, r - lw, r - lw, 0, start, end, true);
-    g.setColour (kTrack);
+    track.addCentredArc (c.x, c.y, arcR - lw * 0.5f, arcR - lw * 0.5f, 0, start, end, true);
+    g.setColour (col::track);
     g.strokePath (track, PathStrokeType (lw, PathStrokeType::curved, PathStrokeType::rounded));
 
-    Path val;
-    val.addCentredArc (c.x, c.y, r - lw, r - lw, 0, start, ang, true);
-    g.setColour (accent);
-    g.strokePath (val, PathStrokeType (lw, PathStrokeType::curved, PathStrokeType::rounded));
+    // Arco de valor (bipolar si el rango cruza el cero)
+    const double mn = s.getMinimum(), mx = s.getMaximum();
+    float from = start;
+    if (mn < 0.0 && mx > 0.0)
+        from = start + (float) s.valueToProportionOfLength (0.0) * (end - start);
+    if (std::abs (ang - from) > 0.01f)
+    {
+        Path val;
+        val.addCentredArc (c.x, c.y, arcR - lw * 0.5f, arcR - lw * 0.5f, 0, jmin (from, ang), jmax (from, ang), true);
+        g.setColour (accent.withAlpha (0.22f));
+        g.strokePath (val, PathStrokeType (lw * 2.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (accent);
+        g.strokePath (val, PathStrokeType (lw, PathStrokeType::curved, PathStrokeType::rounded));
+    }
 
-    const float ir = r - lw * 2.2f;
-    g.setColour (kPanelHi.brighter (0.15f));
+    // Cuerpo con degradado
+    const float ir = arcR - lw * 1.6f;
+    g.setColour (Colours::black.withAlpha (0.45f));
+    g.fillEllipse (c.x - ir, c.y - ir + 2.0f, ir * 2, ir * 2);
+    g.setGradientFill (ColourGradient (Colour (0xff3a3a46), c.x, c.y - ir, Colour (0xff16161c), c.x, c.y + ir, false));
     g.fillEllipse (c.x - ir, c.y - ir, ir * 2, ir * 2);
-    g.setColour (kText);
-    const Point<float> tip (c.x + (ir - 3) * std::sin (ang), c.y - (ir - 3) * std::cos (ang));
-    g.drawLine (c.x + ir * 0.25f * std::sin (ang), c.y - ir * 0.25f * std::cos (ang), tip.x, tip.y, 2.0f);
+    g.setColour (Colours::white.withAlpha (0.08f));
+    g.drawEllipse (c.x - ir + 0.5f, c.y - ir + 0.5f, ir * 2 - 1, ir * 2 - 1, 1.0f);
+
+    // Indicador
+    const float sx = std::sin (ang), cy = -std::cos (ang);
+    g.setColour (col::text);
+    g.drawLine (c.x + sx * ir * 0.35f, c.y + cy * ir * 0.35f, c.x + sx * ir * 0.85f, c.y + cy * ir * 0.85f, 2.2f);
+    g.setColour (accent);
+    g.fillEllipse (c.x + sx * ir * 0.85f - 2.0f, c.y + cy * ir * 0.85f - 2.0f, 4.0f, 4.0f);
 }
 
 void RackLookAndFeel::drawToggleButton (Graphics& g, ToggleButton& b, bool hi, bool down)
 {
+    ignoreUnused (down);
+    const auto accent = b.findColour (ToggleButton::tickColourId);
     if (b.getComponentID() != "power")
     {
-        LookAndFeel_V4::drawToggleButton (g, b, hi, down);
+        // Interruptor tipo "pill"
+        auto r = b.getLocalBounds().toFloat();
+        auto pill = r.removeFromLeft (34.0f).withSizeKeepingCentre (30.0f, 16.0f);
+        const bool on = b.getToggleState();
+        g.setColour (on ? accent : col::track);
+        g.fillRoundedRectangle (pill, 8.0f);
+        g.setColour (on ? col::bg : col::muted);
+        const float kx = on ? pill.getRight() - 14.0f : pill.getX() + 2.0f;
+        g.fillEllipse (kx, pill.getY() + 2.0f, 12.0f, 12.0f);
+        g.setColour (col::text.withAlpha (hi ? 1.0f : 0.85f));
+        g.setFont (ui::Fonts::make (13.0f, 1));
+        g.drawText (b.getButtonText(), r.withTrimmedLeft (6.0f), Justification::centredLeft);
         return;
     }
-    const auto accent = b.findColour (ToggleButton::tickColourId);
     auto r = b.getLocalBounds().toFloat().reduced (3.0f);
     const float d = jmin (r.getWidth(), r.getHeight());
     auto circ = r.withSizeKeepingCentre (d, d);
     const bool onState = b.getToggleState();
-    g.setColour (onState ? accent : kTrack);
-    g.fillEllipse (circ);
     if (onState)
     {
-        g.setColour (accent.withAlpha (0.35f));
-        g.drawEllipse (circ.expanded (2.0f), 2.0f);
+        g.setColour (accent.withAlpha (0.25f));
+        g.fillEllipse (circ.expanded (3.0f));
     }
-    g.setColour (onState ? kBg : kMuted);
+    g.setColour (onState ? accent : col::track);
+    g.fillEllipse (circ);
+    g.setColour (onState ? col::bg : col::muted);
     const auto cc = circ.getCentre();
     const float rr = d * 0.26f;
     Path p;
     p.addCentredArc (cc.x, cc.y, rr, rr, 0, 0.7f, MathConstants<float>::twoPi - 0.7f, true);
     g.strokePath (p, PathStrokeType (1.8f));
     g.drawLine (cc.x, cc.y - rr - 1.5f, cc.x, cc.y - rr * 0.2f, 1.8f);
+}
+
+void RackLookAndFeel::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box)
+{
+    auto r = Rectangle<float> (0, 0, (float) w, (float) h);
+    g.setColour (col::track);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (Colours::white.withAlpha (box.hasKeyboardFocus (false) ? 0.15f : 0.05f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+    Path arrow;
+    const float ax = (float) w - 14.0f, ay = (float) h * 0.5f;
+    arrow.startNewSubPath (ax - 4.0f, ay - 2.0f);
+    arrow.lineTo (ax, ay + 2.0f);
+    arrow.lineTo (ax + 4.0f, ay - 2.0f);
+    g.setColour (col::muted);
+    g.strokePath (arrow, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+}
+
+void RackLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool hi, bool down)
+{
+    auto r = b.getLocalBounds().toFloat();
+    g.setColour (down ? kAcc[1] : (hi ? col::track.brighter (0.25f) : col::track));
+    g.fillRoundedRectangle (r, 5.0f);
 }
 
 //==============================================================================
@@ -107,7 +187,7 @@ ModulePanel::ModulePanel (AudioProcessorValueTreeState& s, const String& t, cons
         addAndMakeVisible (power);
         powerAtt = std::make_unique<BA> (state, powerId, power);
         powerParam = state.getRawParameterValue (powerId);
-        power.onClick = [this] { refreshPower(); };
+        power.onClick = [this] { refreshPower (true); };
     }
 }
 
@@ -115,18 +195,22 @@ void ModulePanel::addKnob (const String& id, const String& label)
 {
     Knob k;
     k.s = std::make_unique<Slider> (Slider::RotaryHorizontalVerticalDrag, Slider::TextBoxBelow);
-    k.s->setTextBoxStyle (Slider::TextBoxBelow, false, 78, 15);
+    k.s->setTextBoxStyle (Slider::TextBoxBelow, false, 80, 16);
     k.s->setColour (Slider::rotarySliderFillColourId, accent);
     k.s->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-    k.s->setColour (Slider::textBoxBackgroundColourId, Colour (0xff101015));
-    k.l = std::make_unique<Label> ("", label);
+    k.s->setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
+    k.s->setMouseDragSensitivity (220);
+    k.l = std::make_unique<Label> ("", label.toUpperCase());
     k.l->setJustificationType (Justification::centred);
-    k.l->setFont (FontOptions (11.5f));
-    k.l->setColour (Label::textColourId, kMuted);
+    k.l->setFont (ui::Fonts::make (11.0f, 1));
+    k.l->setColour (Label::textColourId, col::muted);
+    k.l->setInterceptsMouseClicks (false, false);
     addAndMakeVisible (*k.s);
     addAndMakeVisible (*k.l);
     k.a = std::make_unique<SA> (state, id, *k.s);
-    k.s->setDoubleClickReturnValue (true, state.getParameter (id)->convertFrom0to1 (state.getParameter (id)->getDefaultValue()));
+    auto* prm = state.getParameter (id);
+    k.s->setDoubleClickReturnValue (true, prm->convertFrom0to1 (prm->getDefaultValue()));
+    k.s->setTooltip (prm->getName (64) + "  (doble clic = valor por defecto)");
     knobs.push_back (std::move (k));
 }
 
@@ -136,9 +220,9 @@ void ModulePanel::addChoice (const String& id, const String& label)
     c.c = std::make_unique<ComboBox>();
     if (auto* prm = dynamic_cast<AudioParameterChoice*> (state.getParameter (id)))
         c.c->addItemList (prm->choices, 1);
-    c.l = std::make_unique<Label> ("", label);
-    c.l->setFont (FontOptions (11.0f));
-    c.l->setColour (Label::textColourId, kMuted);
+    c.l = std::make_unique<Label> ("", label.toUpperCase());
+    c.l->setFont (ui::Fonts::make (10.5f, 1));
+    c.l->setColour (Label::textColourId, col::muted);
     addAndMakeVisible (*c.c);
     addAndMakeVisible (*c.l);
     c.a = std::make_unique<CA> (state, id, *c.c);
@@ -155,78 +239,101 @@ void ModulePanel::addToggle (const String& id, const String& label)
     toggles.push_back (std::move (t));
 }
 
-void ModulePanel::refreshPower()
+void ModulePanel::setDisplay (std::unique_ptr<ui::Display> d)
+{
+    display = std::move (d);
+    addAndMakeVisible (*display);
+}
+
+void ModulePanel::refreshPower (bool force)
 {
     const bool onState = powerParam == nullptr || powerParam->load() > 0.5f;
+    if (onState == lastOn && ! force)
+        return;
+    lastOn = onState;
     for (auto* c : getChildren())
         if (c != &power)
-            c->setAlpha (onState ? 1.0f : 0.35f);
+            c->setAlpha (onState ? 1.0f : 0.38f);
     repaint();
 }
 
 void ModulePanel::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (kPanel);
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (accent.withAlpha (0.8f));
-    g.fillRoundedRectangle (r.removeFromTop (3.0f).reduced (10.0f, 0), 1.5f);
-
-    const int left = powerParam != nullptr ? 38 : 12;
-    g.setColour (kText);
-    g.setFont (FontOptions (14.5f, Font::bold));
-    g.drawText (title, left, 8, getWidth() - left - 8, 18, Justification::centredLeft);
-    g.setColour (kMuted);
-    g.setFont (FontOptions (10.5f));
-    if (subtitle.isNotEmpty())
-        g.drawText (subtitle, left, 25, getWidth() - left - 8, 14, Justification::centredLeft, true);
-
-    if (extraText.isNotEmpty())
+    g.setGradientFill (ColourGradient (col::panelHi, 0, 0, col::panel, 0, r.getHeight(), false));
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (lastOn ? accent.withAlpha (0.28f) : Colours::white.withAlpha (0.05f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+    if (lastOn)
     {
-        g.setColour (accent);
-        g.setFont (FontOptions (11.0f));
-        g.drawText (extraText, 10, getHeight() - 20, getWidth() - 20, 16, Justification::centredRight);
+        g.setGradientFill (ColourGradient (accent.withAlpha (0.12f), 0, 0, Colours::transparentBlack, 0, 60.0f, false));
+        g.fillRoundedRectangle (r.withHeight (60.0f), 10.0f);
+    }
+
+    const int left = powerParam != nullptr ? 42 : 14;
+    g.setColour (col::text);
+    g.setFont (ui::Fonts::make (16.0f, 2));
+    g.drawText (title, left, 9, getWidth() - left - 30, 20, Justification::centredLeft);
+    if (badge.isNotEmpty())
+    {
+        auto bb = Rectangle<float> ((float) getWidth() - 34.0f, 11.0f, 24.0f, 17.0f);
+        g.setColour (accent.withAlpha (lastOn ? 0.2f : 0.08f));
+        g.fillRoundedRectangle (bb, 4.0f);
+        g.setColour (lastOn ? accent : col::muted);
+        g.setFont (ui::Fonts::make (11.0f, 2));
+        g.drawText (badge, bb, Justification::centred);
+    }
+    if (subtitle.isNotEmpty())
+    {
+        g.setColour (col::muted);
+        g.setFont (ui::Fonts::make (11.0f));
+        g.drawText (subtitle, left, 27, getWidth() - left - 8, 14, Justification::centredLeft, true);
     }
 }
 
 void ModulePanel::resized()
 {
-    auto r = getLocalBounds().reduced (8, 0);
+    auto r = getLocalBounds().reduced (10, 0);
     if (powerParam != nullptr)
-        power.setBounds (6, 8, 28, 28);
-    r.removeFromTop (subtitle.isNotEmpty() ? 46 : 30);
-    r.removeFromBottom (extraText.isNotEmpty() ? 20 : 4);
+        power.setBounds (8, 9, 30, 30);
+    r.removeFromTop (subtitle.isNotEmpty() ? 48 : 32);
+    r.removeFromBottom (6);
 
-    // Menús en cuadrícula
+    if (display != nullptr)
+    {
+        display->setBounds (r.removeFromTop (78));
+        r.removeFromTop (6);
+    }
+
     const int choiceCols = jmax (1, jmin (cols, (int) choices.size()));
     const int cw = r.getWidth() / choiceCols;
     for (size_t i = 0; i < choices.size(); i += (size_t) choiceCols)
     {
-        auto row = r.removeFromTop (40);
+        auto row = r.removeFromTop (42);
         for (size_t j = i; j < jmin (choices.size(), i + (size_t) choiceCols); ++j)
         {
             auto cell = row.removeFromLeft (cw).reduced (3, 0);
-            choices[j].l->setBounds (cell.removeFromTop (14));
-            choices[j].c->setBounds (cell.removeFromTop (23));
+            choices[j].l->setBounds (cell.removeFromTop (15));
+            choices[j].c->setBounds (cell.removeFromTop (24));
         }
     }
     for (auto& t : toggles)
-        t.b->setBounds (r.removeFromTop (24).reduced (2, 0));
+        t.b->setBounds (r.removeFromTop (26).reduced (2, 2));
 
-    // Perillas
     if (knobs.empty())
         return;
     const int rows = ((int) knobs.size() + cols - 1) / cols;
-    const int cellH = jmin (96, r.getHeight() / rows);
+    const int cellH = jmin (110, r.getHeight() / rows);
     const int kw = r.getWidth() / cols;
+    const int yOff = (r.getHeight() - rows * cellH) / 2;
     for (int i = 0; i < (int) knobs.size(); ++i)
     {
-        const int rowIdx = i / cols, col = i % cols;
+        const int rowIdx = i / cols, c = i % cols;
         const int inRow = jmin (cols, (int) knobs.size() - rowIdx * cols);
         const int xOff = (r.getWidth() - inRow * kw) / 2;
-        Rectangle<int> cell (r.getX() + xOff + col * kw, r.getY() + rowIdx * cellH, kw, cellH);
+        Rectangle<int> cell (r.getX() + xOff + c * kw, r.getY() + yOff + rowIdx * cellH, kw, cellH);
         knobs[(size_t) i].l->setBounds (cell.removeFromTop (14));
-        knobs[(size_t) i].s->setBounds (cell.reduced (2, 0).withTrimmedBottom (6));
+        knobs[(size_t) i].s->setBounds (cell.reduced (2, 0).withTrimmedBottom (4));
     }
 }
 
@@ -234,46 +341,51 @@ void ModulePanel::resized()
 BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&lnf);
+    addAndMakeVisible (content);
+    content.painter = [this] (Graphics& g) { paintContent (g); };
     auto& s = proc.apvts;
 
     auto make = [&s] (const String& t, const String& sub, const String& pw, Colour c, int cols)
     { return std::make_unique<ModulePanel> (s, t, sub, pw, c, cols); };
 
-    // Fila 1: cadena de diseño del bajo
-    auto split = make ("1 SPLIT SUB / MIDS", "Sub limpio aparte (Calyx & Teebee)", "splitOn", kAcc[0], 3);
+    auto split = make ("SPLIT SUB / MIDS", "Sub limpio aparte (Calyx & Teebee)", "splitOn", kAcc[0], 3);
+    split->setDisplay (std::make_unique<ui::CrossoverDisplay> (proc, kAcc[0]));
     split->addToggle ("subMono", "Sub en mono");
     split->addKnob ("splitFreq", "Cruce");
     split->addKnob ("subGain", "Sub nivel");
     split->addKnob ("subDrive", "Sub sat.");
 
-    auto drv = make ("2 DRIVE", "Distorsion x4 (Trash, Ohmicide, Saturn)", "drvOn", kAcc[1], 2);
+    auto drv = make ("DRIVE", "Distorsion x4 (Trash, Ohmicide, Saturn)", "drvOn", kAcc[1], 4);
+    drv->setDisplay (std::make_unique<ui::DriveDisplay> (proc, kAcc[1]));
     drv->addChoice ("drvType", "Tipo");
     drv->addKnob ("drvAmount", "Drive");
     drv->addKnob ("drvBias", "Asimetria");
     drv->addKnob ("drvTone", "Tono");
     drv->addKnob ("drvMix", "Mix");
 
-    auto fmt = make ("3 FORMANT", "Bajo que habla (vocales estilo Skrillex)", "fmtOn", kAcc[2], 2);
+    auto fmt = make ("FORMANT", "Bajo que habla (estilo Skrillex)", "fmtOn", kAcc[2], 2);
+    fmt->setDisplay (std::make_unique<ui::FormantDisplay> (proc, kAcc[2]));
     fmt->addKnob ("fmtVowel", "Vocal");
     fmt->addKnob ("fmtShift", "Shift");
     fmt->addKnob ("fmtRes", "Resonancia");
     fmt->addKnob ("fmtMix", "Mix");
 
-    auto ott = make ("4 MULTIBANDA OTT", "Comp. arriba/abajo en 3 bandas", "ottOn", kAcc[3], 3);
+    auto ott = make ("MULTIBANDA OTT", "Comp. arriba/abajo, 3 bandas", "ottOn", kAcc[3], 3);
+    ott->setDisplay (std::make_unique<ui::OttDisplay> (proc, kAcc[3]));
     ott->addKnob ("ottDepth", "Depth");
     ott->addKnob ("ottTime", "Tiempo");
     ott->addKnob ("ottOut", "Salida");
     ott->addKnob ("ottUp", "Arriba");
     ott->addKnob ("ottDown", "Abajo");
-    ott->extraText = " ";
 
-    auto dsp = make ("5 DISPERSOR", "Rotacion de fase all-pass (Disperser)", "dspOn", kAcc[4], 3);
+    auto dsp = make ("DISPERSOR", "Rotacion de fase all-pass (Disperser)", "dspOn", kAcc[4], 3);
+    dsp->setDisplay (std::make_unique<ui::DisperserDisplay> (proc, kAcc[4]));
     dsp->addKnob ("dspAmount", "Etapas");
     dsp->addKnob ("dspFreq", "Frecuencia");
     dsp->addKnob ("dspPinch", "Pinch");
 
-    // Fila 2: ritmo, limpieza y volumen del drop
-    auto lfo = make ("6 LFO / SIDECHAIN", "Volumen ritmico y ducking (LFO Tool, sidechain al kick)", "lfoOn", kAcc[5], 5);
+    auto lfo = make ("LFO / SIDECHAIN", "Volumen ritmico y ducking (LFO Tool, kick por sidechain)", "lfoOn", kAcc[5], 5);
+    lfo->setDisplay (std::make_unique<ui::LfoDisplay> (proc, kAcc[5]));
     lfo->addChoice ("lfoSource", "Fuente");
     lfo->addChoice ("lfoRate", "Ritmo");
     lfo->addChoice ("lfoShape", "Forma");
@@ -283,29 +395,26 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     lfo->addKnob ("lfoFormant", "LFO > vocal");
     lfo->addKnob ("duckSens", "SC umbral");
     lfo->addKnob ("duckRelease", "SC release");
-    lfo->extraText = " ";
 
-    auto eq = make ("7 EQ", "Cortes y resonancias (Pro-Q)", "eqOn", kAcc[6], 3);
+    auto eq = make ("EQ", "Cortes y resonancias (Pro-Q)", "eqOn", kAcc[6], 3);
+    eq->setDisplay (std::make_unique<ui::EqDisplay> (proc, kAcc[6]));
     eq->addKnob ("eqLowCut", "Low cut");
     eq->addKnob ("eqPeakFreq", "Pico freq");
     eq->addKnob ("eqHighCut", "High cut");
     eq->addKnob ("eqPeakGain", "Pico dB");
     eq->addKnob ("eqPeakQ", "Pico Q");
 
-    auto clip = make ("8 CLIPPER", "Recorte suave/duro x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
+    auto clip = make ("CLIPPER", "Recorte x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
+    clip->setDisplay (std::make_unique<ui::ClipDisplay> (proc, kAcc[7]));
     clip->addKnob ("clipDrive", "Drive");
     clip->addKnob ("clipCeiling", "Techo");
     clip->addKnob ("clipSoft", "Suavidad");
 
-    auto lim = make ("9 LIMITER", "Techo final con lookahead (Pro-L)", "limOn", kAcc[8], 3);
+    auto lim = make ("LIMITER", "Techo final con lookahead (Pro-L)", "limOn", kAcc[8], 3);
+    lim->setDisplay (std::make_unique<ui::LimiterDisplay> (proc, kAcc[8]));
     lim->addKnob ("limDrive", "Ganancia");
     lim->addKnob ("limRelease", "Release");
     lim->addKnob ("limCeiling", "Techo");
-    lim->extraText = " ";
-
-    ottPanel = ott.get();
-    limPanel = lim.get();
-    lfoPanel = lfo.get();
 
     row1.push_back (std::move (split));
     row1.push_back (std::move (drv));
@@ -321,13 +430,20 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     globalPanel->addKnob ("inGain", "Entrada");
     globalPanel->addKnob ("outGain", "Salida");
     globalPanel->addKnob ("mix", "Mix");
-    addAndMakeVisible (*globalPanel);
+    content.addAndMakeVisible (*globalPanel);
 
+    spectrum = std::make_unique<ui::SpectrumDisplay> (proc, kAcc[0]);
+    meter = std::make_unique<ui::OutputMeter> (proc);
+    content.addAndMakeVisible (*spectrum);
+    content.addAndMakeVisible (*meter);
+
+    int stage = 1;
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
         {
-            addAndMakeVisible (*panel);
-            panel->refreshPower();
+            panel->badge = String (stage++).paddedLeft ('0', 2);
+            content.addAndMakeVisible (*panel);
+            panel->refreshPower (true);
         }
 
     const auto& presets = proc.getPresets();
@@ -337,19 +453,28 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     presetBox.onChange = [this] { loadPreset (presetBox.getSelectedId() - 1); };
     prevBtn.onClick = [this] { loadPreset (jmax (0, proc.getCurrentProgram() - 1)); };
     nextBtn.onClick = [this] { loadPreset (jmin (proc.getNumPrograms() - 1, proc.getCurrentProgram() + 1)); };
-    presetInfo.setFont (FontOptions (12.0f));
-    presetInfo.setColour (Label::textColourId, kMuted);
+    presetInfo.setFont (ui::Fonts::make (13.0f));
+    presetInfo.setColour (Label::textColourId, col::muted);
     presetInfo.setJustificationType (Justification::topLeft);
     presetInfo.setText (presets[(size_t) jlimit (0, (int) presets.size() - 1, proc.getCurrentProgram())].description,
                         dontSendNotification);
     for (auto* c : std::initializer_list<Component*> { &presetBox, &prevBtn, &nextBtn, &presetInfo })
-        addAndMakeVisible (c);
+        content.addAndMakeVisible (c);
 
-    setSize (1240, 700);
+    layoutContent();
+
+    setResizable (true, true);
+    setResizeLimits (designW * 6 / 10, designH * 6 / 10, designW * 16 / 10, designH * 16 / 10);
+    getConstrainer()->setFixedAspectRatio ((double) designW / (double) designH);
+    setSize (designW * 9 / 10, designH * 9 / 10);
     startTimerHz (30);
 }
 
-BassRackEditor::~BassRackEditor() { setLookAndFeel (nullptr); }
+BassRackEditor::~BassRackEditor()
+{
+    stopTimer();
+    setLookAndFeel (nullptr);
+}
 
 void BassRackEditor::loadPreset (int index)
 {
@@ -358,77 +483,76 @@ void BassRackEditor::loadPreset (int index)
     presetInfo.setText (proc.getPresets()[(size_t) index].description, dontSendNotification);
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
-            panel->refreshPower();
+            panel->refreshPower (true);
 }
 
 void BassRackEditor::timerCallback()
 {
-    const float pk = proc.outPeak.load();
-    meter = jmax (pk, meter * 0.85f);
-
-    String ottTxt = "GR  L " + String (proc.ottGr[0].load(), 1) + "  M " + String (proc.ottGr[1].load(), 1)
-                    + "  H " + String (proc.ottGr[2].load(), 1) + " dB";
-    ottPanel->extraText = ottTxt;
-    limPanel->extraText = "Reduccion " + String (proc.limiterGr.load(), 1) + " dB";
-    lfoPanel->extraText = "Volumen LFO " + String (roundToInt (proc.lfoDisplay.load() * 100.0f)) + " %";
-    ottPanel->repaint (0, ottPanel->getHeight() - 22, ottPanel->getWidth(), 22);
-    limPanel->repaint (0, limPanel->getHeight() - 22, limPanel->getWidth(), 22);
-    lfoPanel->repaint (0, lfoPanel->getHeight() - 22, lfoPanel->getWidth(), 22);
-
+    spectrum->pull();
+    spectrum->repaint();
+    meter->repaint();
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
+        {
             panel->refreshPower();
-
+            panel->repaintDisplay();
+        }
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
+    {
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, dontSendNotification);
-    repaint (getWidth() - 332, 12, 18, 118);
+        presetInfo.setText (proc.getPresets()[(size_t) proc.getCurrentProgram()].description, dontSendNotification);
+    }
 }
 
-void BassRackEditor::paint (Graphics& g)
+void BassRackEditor::paintContent (Graphics& g)
 {
-    g.fillAll (kBg);
-    g.setColour (kText);
-    g.setFont (FontOptions (30.0f, Font::bold));
-    g.drawText ("BASSRACK", 20, 12, 260, 34, Justification::centredLeft);
+    g.setGradientFill (ColourGradient (Colour (0xff121219), 0, 0, col::bg, 0, (float) designH, false));
+    g.fillAll();
+
+    // Logo
+    g.setColour (col::text);
+    g.setFont (ui::Fonts::make (44.0f, 2));
+    g.drawText ("BASS", 18, 10, 120, 50, Justification::centredLeft);
     g.setColour (kAcc[1]);
-    g.setFont (FontOptions (12.0f));
-    g.drawText ("GenreRack  |  bass music / drops", 22, 44, 300, 16, Justification::centredLeft);
+    g.drawText ("RACK", 126, 10, 140, 50, Justification::centredLeft);
+    g.setColour (col::muted);
+    g.setFont (ui::Fonts::make (12.0f, 1));
+    g.drawText ("GENRERACK  /  BASS MUSIC  /  DROPS", 20, 56, 320, 16, Justification::centredLeft);
 
-    // Medidor de salida
-    const Rectangle<float> m ((float) getWidth() - 330.0f, 16.0f, 12.0f, 110.0f);
-    g.setColour (kTrack);
-    g.fillRoundedRectangle (m, 3.0f);
-    const float db = jlimit (-48.0f, 0.0f, bassdsp::gainToDb (meter));
-    const float h = m.getHeight() * (db + 48.0f) / 48.0f;
-    g.setColour (meter > 0.99f ? Colour (0xffef4444) : kAcc[4]);
-    g.fillRoundedRectangle (m.withTop (m.getBottom() - h), 3.0f);
 }
 
-void BassRackEditor::resized()
+void BassRackEditor::layoutContent()
 {
-    auto r = getLocalBounds().reduced (12);
-    auto top = r.removeFromTop (124);
-    globalPanel->setBounds (top.removeFromRight (300));
-    top.removeFromRight (40);
-    top.removeFromLeft (300);
-    auto presetRow = top.removeFromTop (30);
+    content.setBounds (0, 0, designW, designH);
+    auto r = content.getLocalBounds().reduced (14);
+    auto top = r.removeFromTop (156);
+
+    globalPanel->setBounds (top.removeFromRight (290));
+    top.removeFromRight (10);
+    meter->setBounds (top.removeFromRight (64));
+    top.removeFromRight (12);
+
+    auto left = top.removeFromLeft (340);
+    left.removeFromTop (80);
+    auto presetRow = left.removeFromTop (30);
     prevBtn.setBounds (presetRow.removeFromLeft (30));
     nextBtn.setBounds (presetRow.removeFromRight (30));
     presetBox.setBounds (presetRow.reduced (6, 0));
-    presetInfo.setBounds (top.reduced (0, 6));
+    presetInfo.setBounds (left.withTrimmedTop (6));
+    top.removeFromLeft (12);
+    spectrum->setBounds (top);
 
-    r.removeFromTop (8);
-    const int gap = 8;
+    r.removeFromTop (12);
+    const int gap = 10;
     const int rowH = (r.getHeight() - gap) / 2;
-    auto layoutRow = [gap] (Rectangle<int> area, std::vector<std::unique_ptr<ModulePanel>>& panels,
-                            std::vector<int> units)
+    auto layoutRow = [gap] (Rectangle<int> area, std::vector<std::unique_ptr<ModulePanel>>& panels, std::vector<int> units)
     {
         int totalUnits = 0;
         for (int u : units) totalUnits += u;
-        const float unitW = (float) (area.getWidth() - gap * ((int) panels.size() - 1)) / (float) totalUnits;
+        const float unitW = (float) (area.getWidth() - gap * (totalUnits - 1)) / (float) totalUnits;
         for (size_t i = 0; i < panels.size(); ++i)
         {
-            const int w = roundToInt (unitW * (float) units[i]);
+            const int w = roundToInt (unitW * (float) units[i] + (float) (gap * (units[i] - 1)));
             panels[i]->setBounds (area.removeFromLeft (i + 1 == panels.size() ? area.getWidth() : w));
             area.removeFromLeft (gap);
         }
@@ -436,4 +560,10 @@ void BassRackEditor::resized()
     layoutRow (r.removeFromTop (rowH), row1, { 1, 1, 1, 1, 1 });
     r.removeFromTop (gap);
     layoutRow (r, row2, { 2, 1, 1, 1 });
+}
+
+void BassRackEditor::resized()
+{
+    const float scale = (float) getWidth() / (float) designW;
+    content.setTransform (AffineTransform::scale (scale));
 }

@@ -48,6 +48,13 @@ public:
     // Medidores para la interfaz
     std::atomic<float> outPeak { 0.0f }, limiterGr { 0.0f }, lfoDisplay { 1.0f };
     std::array<std::atomic<float>, 3> ottGr {};
+    std::atomic<float> lfoPhaseDisp { 0.0f }, vowelDisp { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
+
+    // Señal de salida (mono) para el analizador de espectro de la interfaz
+    static constexpr int scopeSize = 16384;
+    std::array<float, scopeSize> scopeData {};
+    juce::AbstractFifo scopeFifo { scopeSize };
+    double getSampleRateForDisplay() const { return sr; }
 
 private:
     float p (const char* id) const { return apvts.getRawParameterValue (id)->load(); }

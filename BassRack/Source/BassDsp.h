@@ -17,6 +17,61 @@ inline float dbToGain (float db) { return std::pow (10.0f, db * 0.05f); }
 inline float gainToDb (float g) { return 20.0f * std::log10 (std::max (g, 1.0e-9f)); }
 
 //==============================================================================
+// Curvas compartidas entre el DSP y los gráficos de la interfaz.
+
+// Distorsión: u = entrada ya amplificada, b = asimetría, levels = niveles del bitcrush
+inline float driveShape (int type, float u, float b, float levels)
+{
+    switch (type)
+    {
+        case 1: return juce::jlimit (-1.0f, 1.0f, u + b) - juce::jlimit (-1.0f, 1.0f, b);
+        case 2: return std::sin (u + b) - std::sin (b);
+        case 3: { const float t = std::tanh (u + b) - std::tanh (b); return 1.6f * std::abs (t) - 0.8f + 0.4f * t; }
+        case 4: { const float t = std::tanh (u + b) - std::tanh (b); return std::round (t * levels) / levels; }
+        default: return std::tanh (u + b) - std::tanh (b);
+    }
+}
+inline float crushLevels (float amountDb) { return std::pow (2.0f, (16.0f - (amountDb / 48.0f) * 13.0f) - 1.0f); }
+
+// Clipper con rodilla suave: c = techo lineal, k = inicio de la rodilla
+inline float clipShape (float x, float c, float k)
+{
+    const float a = std::abs (x);
+    float y = a;
+    const float span = c - k;
+    if (a > k)
+        y = span > 1.0e-6f ? k + span * std::tanh ((a - k) / span) : c;
+    return std::copysign (juce::jmin (y, c), x);
+}
+
+// Formas del LFO: t = fase 0..1, devuelve volumen 0..1
+inline float lfoShape (int shape, float t)
+{
+    switch (shape)
+    {
+        case 1: return 0.5f + 0.5f * std::cos (2.0f * kPi * t);
+        case 2: return t < 0.5f ? 1.0f : 0.0f;
+        case 3: return 1.0f - t;
+        case 4: return t;
+        case 5: { static const float steps[] { 1.0f, 0.15f, 0.7f, 0.35f }; return steps[juce::jlimit (0, 3, (int) (t * 4.0f))]; }
+        default: { const float r = juce::jmin (1.0f, t / 0.5f); return 1.0f - (1.0f - r) * (1.0f - r) * (1.0f - r); }
+    }
+}
+
+// Tabla de vocales (formantes de voz grave): frecuencias y ganancias en dB
+inline const float (&vowelFreqs())[5][3]
+{
+    static const float fr[5][3] = { { 600, 1040, 2250 }, { 400, 1620, 2400 }, { 250, 1750, 2600 },
+                                    { 400, 750, 2400 },  { 350, 600, 2400 } };
+    return fr;
+}
+inline const float (&vowelGains())[5][3]
+{
+    static const float gd[5][3] = { { 0, -7, -9 }, { 0, -12, -9 }, { 0, -30, -16 }, { 0, -11, -21 }, { 0, -20, -32 } };
+    return gd;
+}
+
+//==============================================================================
 // Filtro de estado variable TPT (para formantes). Salida pasa-banda normalizada.
 struct Svf
 {
@@ -125,10 +180,8 @@ public:
         auto up = os->processSamplesUp (block);
         {
             const float pre = dbToGain (amountDb);
-            const float bits = 16.0f - (amountDb / 48.0f) * 13.0f;
-            const float levels = std::pow (2.0f, bits - 1.0f);
+            const float levels = crushLevels (amountDb);
             const float b = bias * 0.8f;
-            const float bOff = std::tanh (b);
 
             for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
             {
@@ -136,17 +189,7 @@ public:
                 for (size_t i = 0; i < up.getNumSamples(); ++i)
                 {
                     const float x = d[i];
-                    const float u = x * pre;
-                    float y;
-                    switch (type)
-                    {
-                        case hard:    y = juce::jlimit (-1.0f, 1.0f, u + b) - juce::jlimit (-1.0f, 1.0f, b); break;
-                        case fold:    y = std::sin (u + b) - std::sin (b); break;
-                        case rectify: { const float t = std::tanh (u + b) - bOff; y = 1.6f * std::abs (t) - 0.8f + 0.4f * t; break; }
-                        case crush:   { const float t = std::tanh (u + b) - bOff; y = std::round (t * levels) / levels; break; }
-                        default:      y = std::tanh (u + b) - bOff; break;
-                    }
-                    d[i] = x + mix * (y - x);
+                    d[i] = x + mix * (driveShape (type, x * pre, b, levels) - x);
                 }
             }
         }
@@ -193,10 +236,8 @@ public:
     // vowel: 0..4 por muestra (puede venir modulado por el LFO)
     void process (juce::dsp::AudioBlock<float>& block, const float* vowel, float res, float shiftSemis, float mix)
     {
-        static const float fr[5][3] = { { 600, 1040, 2250 }, { 400, 1620, 2400 }, { 250, 1750, 2600 },
-                                        { 400, 750, 2400 },  { 350, 600, 2400 } };
-        static const float gd[5][3] = { { 0, -7, -9 }, { 0, -12, -9 }, { 0, -30, -16 },
-                                        { 0, -11, -21 }, { 0, -20, -32 } };
+        const auto& fr = vowelFreqs();
+        const auto& gd = vowelGains();
         const float q = 3.0f + res * 17.0f;
         const float makeup = 1.5f + res * 2.5f;
         const float shift = std::pow (2.0f, shiftSemis / 12.0f);
@@ -408,19 +449,11 @@ public:
             const float g = dbToGain (driveDb);
             const float c = dbToGain (ceilingDb);
             const float k = c * (1.0f - juce::jlimit (0.0f, 0.95f, soft));
-            const float span = c - k;
             for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
             {
                 auto* d = up.getChannelPointer (ch);
                 for (size_t i = 0; i < up.getNumSamples(); ++i)
-                {
-                    const float x = d[i] * g;
-                    const float a = std::abs (x);
-                    float y = a;
-                    if (a > k)
-                        y = span > 1.0e-6f ? k + span * std::tanh ((a - k) / span) : c;
-                    d[i] = std::copysign (juce::jmin (y, c), x);
-                }
+                    d[i] = clipShape (d[i] * g, c, k);
             }
         }
         os->processSamplesDown (block);

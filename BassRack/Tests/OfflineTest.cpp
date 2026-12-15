@@ -15,6 +15,22 @@ int main (int argc, char** argv)
         proc.prepareToPlay (48000.0, 512);
         proc.setCurrentProgram (argc > 3 ? std::atoi (argv[3]) : 3);
         std::unique_ptr<AudioProcessorEditor> ed (proc.createEditor());
+        ed->setSize (1320, 900);
+        // Llenar el analizador con audio de prueba para que el gráfico tenga contenido
+        AudioBuffer<float> b (4, 512);
+        MidiBuffer m;
+        for (int blk = 0; blk < 40; ++blk)
+        {
+            for (int i = 0; i < 512; ++i)
+            {
+                const double t = (blk * 512 + i) / 48000.0;
+                double v = 0;
+                for (int h = 1; h < 120; ++h) v += std::sin (2.0 * MathConstants<double>::pi * 55.0 * h * t) / h;
+                for (int ch = 0; ch < 4; ++ch) b.setSample (ch, i, (float) (0.25 * v));
+            }
+            proc.processBlock (b, m);
+        }
+        MessageManager::getInstance()->runDispatchLoopUntil (400); // deja correr el timer de la interfaz
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         File out (argv[2]);
         out.deleteFile();

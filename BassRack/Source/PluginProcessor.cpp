@@ -295,21 +295,13 @@ void BassRackProcessor::computeLfo (int n, const AudioBuffer<float>* sc)
         double ph = lfoPhase + off;
         ph -= std::floor (ph);
         const float t = (float) ph;
-        float v;
-        switch (shape)
-        {
-            case 1: v = 0.5f + 0.5f * std::cos (2.0f * bassdsp::kPi * t); break;
-            case 2: v = t < 0.5f ? 1.0f : 0.0f; break;
-            case 3: v = 1.0f - t; break;
-            case 4: v = t; break;
-            case 5: { static const float steps[] { 1.0f, 0.15f, 0.7f, 0.35f }; v = steps[jlimit (0, 3, (int) (t * 4.0f))]; break; }
-            default: { const float r = jmin (1.0f, t / 0.5f); v = 1.0f - (1.0f - r) * (1.0f - r) * (1.0f - r); break; }
-        }
+        const float v = bassdsp::lfoShape (shape, t);
         lfoVal[(size_t) i] = v;
         lfoPhase += inc;
     }
     lfoPhase -= std::floor (lfoPhase);
     lfoDisplay.store (lfoVal[(size_t) n - 1]);
+    lfoPhaseDisp.store ((float) (lfoPhase + off - std::floor (lfoPhase + off)));
 }
 
 void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
@@ -331,7 +323,7 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     outGainSm.setTargetValue (bassdsp::dbToGain (p ("outGain")));
     mixSm.setTargetValue (p ("mix") / 100.0f);
 
-    float blockPeak = 0;
+    float blockPeak = 0, pkL = 0, pkR = 0;
 
     for (int start = 0; start < total; start += maxBlock)
     {
@@ -388,6 +380,7 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             for (int i = 0; i < n; ++i)
                 vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
             formant.process (mid, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
+            vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
         }
 
         if (on ("ottOn"))
@@ -478,9 +471,21 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 const float y = dry + m * (wet - dry);
                 chunk.setSample (ch, i, y);
                 blockPeak = jmax (blockPeak, std::abs (y));
+                (ch == 0 ? pkL : pkR) = jmax (ch == 0 ? pkL : pkR, std::abs (y));
             }
         }
+
+        // Copia mono al analizador (si la interfaz no lee, simplemente se descarta)
+        int s1, b1, s2, b2;
+        scopeFifo.prepareToWrite (n, s1, b1, s2, b2);
+        auto monoAt = [&] (int i) { return nch > 1 ? 0.5f * (chunk.getSample (0, i) + chunk.getSample (1, i)) : chunk.getSample (0, i); };
+        for (int i = 0; i < b1; ++i) scopeData[(size_t) (s1 + i)] = monoAt (i);
+        for (int i = 0; i < b2; ++i) scopeData[(size_t) (s2 + i)] = monoAt (b1 + i);
+        scopeFifo.finishedWrite (b1 + b2);
     }
+    if (nch == 1) pkR = pkL;
+    peakL.store (jmax (pkL, peakL.load() * 0.9f));
+    peakR.store (jmax (pkR, peakR.load() * 0.9f));
 
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch)
         if (ch < io.getNumChannels())

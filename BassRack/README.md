@@ -34,6 +34,21 @@ Global: entrada, salida y **mix** (mezcla paralela con la señal seca, alineada 
 Un módulo apagado no colorea el sonido: con todo apagado, el plugin devuelve la señal
 idéntica bit a bit, solo con la latencia (unos 4 ms).
 
+## Interfaz
+
+- **Analizador de espectro** de la salida en tiempo real (FFT 4096, pendiente +3 dB/oct).
+- **Medidor estéreo** con escala en dB y retención de pico.
+- Cada módulo tiene **su propio gráfico**, calculado con las mismas fórmulas que el DSP:
+  curvas del cruce, curva de transferencia del drive y del clipper, respuesta de la vocal
+  (se mueve con el LFO), ganancia por banda del OTT, retardo de grupo del dispersor, forma del
+  LFO con cursor sincronizado (o historial del sidechain), respuesta del EQ e historial de
+  reducción del limitador.
+- Ventana **redimensionable** (60 % a 160 %) desde la esquina inferior derecha.
+- Doble clic en una perilla la devuelve a su valor por defecto.
+
+Fuente: [Chakra Petch](https://github.com/google/fonts/tree/main/ofl/chakrapetch), licencia
+SIL Open Font License (ver `Resources/OFL.txt`).
+
 ## Presets de fábrica
 
 | Preset | Idea |
