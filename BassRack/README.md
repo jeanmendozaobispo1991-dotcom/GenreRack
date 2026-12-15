@@ -66,10 +66,11 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 
 ## EQ de 8 bandas (estilo EQ Eight)
 
-Pulsa **ABRIR EQ EIGHT** en el módulo 7 para ver el editor. Igual que EQ Eight en su vista
-normal: gráfico grande, fila de 8 bandas (arriba enciendes/apagas con el icono del filtro, abajo
-seleccionas con el número) y un solo juego de perillas Tipo / Freq / Gain / Q para la banda
-seleccionada. A la izquierda: Modo, Edit, Adaptive Q, Scale, Gain, Oversampling y Analyze.
+Pulsa **ABRIR EQ EIGHT** en el módulo 7: se abre una ventana compacta con la misma distribución
+que EQ Eight. A la izquierda Freq / Gain / Q de la banda seleccionada; al centro el gráfico con
+una sola curva y los puntos numerados; abajo las 8 casillas (menú del tipo de filtro con icono +
+cuadrito de encendido); a la derecha Mode, Edit, Adapt. Q, Scale y Gain. Arriba, **ANA**
+(analizador) y **HQ** (oversampling x2). Clic fuera de la ventana o en X para cerrarla.
 
 - **8 bandas**, cada una con encendido propio y 8 respuestas: Low cut 48, Low cut 12, Low shelf,
   Campana, Notch, High shelf, High cut 12 y High cut 48 (dB/oct).
@@ -78,9 +79,9 @@ seleccionada. A la izquierda: Modo, Edit, Adaptive Q, Scale, Gain, Oversampling 
 - **Adaptive Q**: la Q sube cuando aumenta el realce o el corte, para mantener el volumen más parejo.
 - **Scale**: escala la ganancia de todas las bandas que tienen ganancia (shelf y campana).
 - **Gain**: nivel de salida del EQ.
-- **Oversampling x2** y **Analyze** (espectro de la salida del EQ detrás de la curva).
+- **HQ** (oversampling x2) y **ANA** (espectro de la salida del EQ detrás de la curva).
 - En el gráfico: arrastra un punto para cambiar frecuencia y ganancia, **Alt + arrastrar** o la
-  **rueda** del mouse para la Q, y **doble clic** para encender o apagar la banda.
+  **rueda** del mouse para la Q.
 
 Rangos usados: frecuencia 10 Hz a 22 kHz, ganancia ±15 dB, Q 0.1 a 18, Scale ±200 %. El manual
 de Ableton no publica sus rangos exactos, así que estos son propios.
