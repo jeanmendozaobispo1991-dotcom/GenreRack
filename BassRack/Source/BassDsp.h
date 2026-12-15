@@ -1,0 +1,506 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include <array>
+#include <cmath>
+#include <vector>
+
+// Módulos DSP de BassRack. Cada uno imita un PROCESO (no un plugin concreto)
+// de los que usan los productores de bass music en sus drops.
+
+namespace bassdsp
+{
+constexpr float kPi = 3.14159265358979f;
+
+inline float dbToGain (float db) { return std::pow (10.0f, db * 0.05f); }
+inline float gainToDb (float g) { return 20.0f * std::log10 (std::max (g, 1.0e-9f)); }
+
+//==============================================================================
+// Filtro de estado variable TPT (para formantes). Salida pasa-banda normalizada.
+struct Svf
+{
+    float g = 0, k = 1, a1 = 0, a2 = 0, a3 = 0, ic1 = 0, ic2 = 0;
+
+    void set (float fc, float q, float sr)
+    {
+        fc = juce::jlimit (20.0f, 0.45f * sr, fc);
+        g = std::tan (kPi * fc / sr);
+        k = 1.0f / q;
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+
+    float bandpass (float v0)
+    {
+        const float v3 = v0 - ic2;
+        const float v1 = a1 * ic1 + a2 * v3;
+        const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        return k * v1;
+    }
+
+    void reset() { ic1 = ic2 = 0; }
+};
+
+//==============================================================================
+// Retardo puro: cuando un módulo con sobremuestreo está apagado, la señal pasa
+// intacta pero con la misma latencia (bypass transparente, sin saltos de fase).
+struct BypassDelay
+{
+    std::array<std::vector<float>, 2> buf;
+    int len = 0, pos = 0;
+
+    void prepare (int latency)
+    {
+        len = juce::jmax (1, latency);
+        for (auto& b : buf) b.assign ((size_t) len, 0.0f);
+        pos = 0;
+    }
+    void reset() { for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f); pos = 0; }
+
+    void process (juce::dsp::AudioBlock<float>& block)
+    {
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+        const int n = (int) block.getNumSamples();
+        int p = pos;
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            p = pos;
+            auto* d = block.getChannelPointer ((size_t) ch);
+            auto& b = buf[(size_t) ch];
+            for (int i = 0; i < n; ++i)
+            {
+                const float y = b[(size_t) p];
+                b[(size_t) p] = d[i];
+                d[i] = y;
+                if (++p == len) p = 0;
+            }
+        }
+        pos = p;
+    }
+};
+
+//==============================================================================
+// DRIVE: distorsión con sobremuestreo x4 (proceso tipo Trash / Ohmicide / Saturn).
+class Drive
+{
+public:
+    enum Type { tube = 0, hard, fold, rectify, crush };
+
+    void prepare (double sampleRate, int maxBlock, int numCh)
+    {
+        sr = (float) sampleRate;
+        channels = numCh;
+        os = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) numCh, 2,
+                juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+        os->initProcessing ((size_t) maxBlock);
+        bypass.prepare (latency());
+        juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
+        for (auto& f : tone) { f.prepare (spec); f.reset(); }
+        dcX.fill (0); dcY.fill (0);
+        lastTone = -1.0f;
+    }
+
+    int latency() const { return os ? (int) std::round (os->getLatencyInSamples()) : 0; }
+
+    void reset()
+    {
+        if (os) os->reset();
+        bypass.reset();
+        for (auto& f : tone) f.reset();
+        dcX.fill (0); dcY.fill (0);
+    }
+
+    void process (juce::dsp::AudioBlock<float>& block, bool on, int type, float amountDb,
+                  float bias, float toneHz, float mix)
+    {
+        if (! on)
+        {
+            bypass.process (block);
+            return;
+        }
+        auto up = os->processSamplesUp (block);
+        {
+            const float pre = dbToGain (amountDb);
+            const float bits = 16.0f - (amountDb / 48.0f) * 13.0f;
+            const float levels = std::pow (2.0f, bits - 1.0f);
+            const float b = bias * 0.8f;
+            const float bOff = std::tanh (b);
+
+            for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+            {
+                auto* d = up.getChannelPointer (ch);
+                for (size_t i = 0; i < up.getNumSamples(); ++i)
+                {
+                    const float x = d[i];
+                    const float u = x * pre;
+                    float y;
+                    switch (type)
+                    {
+                        case hard:    y = juce::jlimit (-1.0f, 1.0f, u + b) - juce::jlimit (-1.0f, 1.0f, b); break;
+                        case fold:    y = std::sin (u + b) - std::sin (b); break;
+                        case rectify: { const float t = std::tanh (u + b) - bOff; y = 1.6f * std::abs (t) - 0.8f + 0.4f * t; break; }
+                        case crush:   { const float t = std::tanh (u + b) - bOff; y = std::round (t * levels) / levels; break; }
+                        default:      y = std::tanh (u + b) - bOff; break;
+                    }
+                    d[i] = x + mix * (y - x);
+                }
+            }
+        }
+        os->processSamplesDown (block);
+
+        // DC blocker (la asimetría y el rectificado generan DC) + filtro de tono
+        const float R = 1.0f - (2.0f * kPi * 10.0f / sr);
+        if (std::abs (toneHz - lastTone) > 0.5f)
+        {
+            lastTone = toneHz;
+            auto c = juce::dsp::IIR::Coefficients<float>::makeLowPass (sr, juce::jmin (toneHz, 0.45f * sr), 0.707f);
+            for (auto& f : tone) *f.coefficients = *c;
+        }
+        for (size_t ch = 0; ch < block.getNumChannels() && ch < 2; ++ch)
+        {
+            auto* d = block.getChannelPointer (ch);
+            for (size_t i = 0; i < block.getNumSamples(); ++i)
+            {
+                const float x = d[i];
+                const float y = x - dcX[ch] + R * dcY[ch];
+                dcX[ch] = x; dcY[ch] = y;
+                d[i] = tone[ch].processSample (y);
+            }
+        }
+    }
+
+private:
+    float sr = 44100.0f, lastTone = -1.0f;
+    int channels = 2;
+    std::unique_ptr<juce::dsp::Oversampling<float>> os;
+    BypassDelay bypass;
+    std::array<juce::dsp::IIR::Filter<float>, 2> tone;
+    std::array<float, 2> dcX {}, dcY {};
+};
+
+//==============================================================================
+// FORMANT: 3 filtros pasa-banda que forman vocales A-E-I-O-U (bajo que "habla").
+class Formant
+{
+public:
+    void prepare (double sampleRate) { sr = (float) sampleRate; reset(); }
+    void reset() { for (auto& c : f) for (auto& s : c) s.reset(); }
+
+    // vowel: 0..4 por muestra (puede venir modulado por el LFO)
+    void process (juce::dsp::AudioBlock<float>& block, const float* vowel, float res, float shiftSemis, float mix)
+    {
+        static const float fr[5][3] = { { 600, 1040, 2250 }, { 400, 1620, 2400 }, { 250, 1750, 2600 },
+                                        { 400, 750, 2400 },  { 350, 600, 2400 } };
+        static const float gd[5][3] = { { 0, -7, -9 }, { 0, -12, -9 }, { 0, -30, -16 },
+                                        { 0, -11, -21 }, { 0, -20, -32 } };
+        const float q = 3.0f + res * 17.0f;
+        const float makeup = 1.5f + res * 2.5f;
+        const float shift = std::pow (2.0f, shiftSemis / 12.0f);
+        const int n = (int) block.getNumSamples();
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+        std::array<float, 3> gains {};
+
+        for (int i = 0; i < n; ++i)
+        {
+            if ((i & 15) == 0)
+            {
+                const float v = juce::jlimit (0.0f, 4.0f, vowel[i]);
+                const int i0 = (int) v;
+                const int i1 = juce::jmin (4, i0 + 1);
+                const float t = v - (float) i0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float freq = (fr[i0][k] + t * (fr[i1][k] - fr[i0][k])) * shift;
+                    gains[(size_t) k] = dbToGain (gd[i0][k] + t * (gd[i1][k] - gd[i0][k]));
+                    for (int ch = 0; ch < nch; ++ch)
+                        f[(size_t) ch][(size_t) k].set (freq, q, sr);
+                }
+            }
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                auto* d = block.getChannelPointer ((size_t) ch);
+                const float x = d[i];
+                float wet = 0;
+                for (int k = 0; k < 3; ++k)
+                    wet += gains[(size_t) k] * f[(size_t) ch][(size_t) k].bandpass (x);
+                d[i] = x + mix * (wet * makeup - x);
+            }
+        }
+    }
+
+private:
+    float sr = 44100.0f;
+    std::array<std::array<Svf, 3>, 2> f;
+};
+
+//==============================================================================
+// OTT-STYLE: compresión multibanda (3 bandas) hacia ARRIBA y hacia ABAJO.
+class Ott
+{
+public:
+    void prepare (double sampleRate, int maxBlock, int numCh)
+    {
+        sr = (float) sampleRate;
+        juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
+        for (auto* f : { &x1, &x2, &ap })
+            f->prepare (spec);
+        x1.setCutoffFrequency (88.0f);
+        x2.setCutoffFrequency (2500.0f);
+        ap.setType (juce::dsp::LinkwitzRileyFilterType::allpass);
+        ap.setCutoffFrequency (2500.0f);
+        reset();
+    }
+
+    void reset()
+    {
+        x1.reset(); x2.reset(); ap.reset();
+        env.fill (0);
+        grDb.fill (0);
+    }
+
+    float getBandGainDb (int b) const { return grDb[(size_t) b]; }
+
+    void process (juce::dsp::AudioBlock<float>& block, float depth, float timePct, float up, float down, float outDb)
+    {
+        static const float att[3] = { 0.0478f, 0.0224f, 0.0135f };
+        static const float rel[3] = { 0.282f, 0.282f, 0.132f };
+        constexpr float downThr = -14.0f, downRatio = 20.0f;
+        constexpr float upThr = -38.0f, upRatio = 4.2f, maxBoost = 28.0f;
+
+        const float tScale = juce::jmax (0.05f, timePct / 100.0f);
+        std::array<float, 3> aC {}, rC {};
+        for (int b = 0; b < 3; ++b)
+        {
+            aC[(size_t) b] = 1.0f - std::exp (-1.0f / (att[b] * tScale * sr));
+            rC[(size_t) b] = 1.0f - std::exp (-1.0f / (rel[b] * tScale * sr));
+        }
+        const float outG = dbToGain (outDb);
+        const int n = (int) block.getNumSamples();
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+        float bands[2][3];
+        std::array<float, 3> lastGr {};
+
+        for (int i = 0; i < n; ++i)
+        {
+            std::array<float, 3> peak {};
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                const float x = block.getSample (ch, i);
+                float lo, rest, mid, hi;
+                x1.processSample (ch, x, lo, rest);
+                lo = ap.processSample (ch, lo);
+                x2.processSample (ch, rest, mid, hi);
+                bands[ch][0] = lo; bands[ch][1] = mid; bands[ch][2] = hi;
+                for (int b = 0; b < 3; ++b)
+                    peak[(size_t) b] = juce::jmax (peak[(size_t) b], std::abs (bands[ch][b]));
+            }
+
+            std::array<float, 3> g {};
+            for (int b = 0; b < 3; ++b)
+            {
+                auto& e = env[(size_t) b];
+                const float p = peak[(size_t) b];
+                e += (p > e ? aC[(size_t) b] : rC[(size_t) b]) * (p - e);
+                const float lvl = gainToDb (e);
+                float gdB = 0;
+                if (lvl > downThr)
+                    gdB = -(lvl - downThr) * (1.0f - 1.0f / downRatio) * down;
+                else if (lvl < upThr)
+                {
+                    float boost = juce::jmin ((upThr - lvl) * (1.0f - 1.0f / upRatio), maxBoost) * up;
+                    boost *= juce::jlimit (0.0f, 1.0f, (lvl + 90.0f) / 20.0f); // no subir el ruido de fondo
+                    gdB = boost;
+                }
+                g[(size_t) b] = dbToGain (gdB);
+                lastGr[(size_t) b] = gdB;
+            }
+
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                const float dry = bands[ch][0] + bands[ch][1] + bands[ch][2];
+                const float wet = bands[ch][0] * g[0] + bands[ch][1] * g[1] + bands[ch][2] * g[2];
+                block.setSample (ch, i, (dry + depth * (wet - dry)) * outG);
+            }
+        }
+        grDb = lastGr;
+    }
+
+private:
+    float sr = 44100.0f;
+    juce::dsp::LinkwitzRileyFilter<float> x1, x2, ap;
+    std::array<float, 3> env {}, grDb {};
+};
+
+//==============================================================================
+// DISPERSOR: cadena de filtros all-pass (rotación de fase, tipo Disperser).
+class Disperser
+{
+public:
+    static constexpr int maxStages = 32;
+
+    void prepare (double sampleRate) { sr = (float) sampleRate; reset(); }
+    void reset() { for (auto& s : z) s.fill (0); }
+
+    void process (juce::dsp::AudioBlock<float>& block, int stages, float freq, float q)
+    {
+        stages = juce::jlimit (0, maxStages, stages);
+        if (stages == 0) return;
+        const float w0 = 2.0f * kPi * juce::jlimit (20.0f, 0.45f * sr, freq) / sr;
+        const float alpha = std::sin (w0) / (2.0f * q);
+        const float a0 = 1.0f + alpha;
+        const float b0 = (1.0f - alpha) / a0, b1 = (-2.0f * std::cos (w0)) / a0, b2 = 1.0f; // b2 = a0/a0
+        const float a1 = b1, a2 = b0;
+        const int n = (int) block.getNumSamples();
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            auto* d = block.getChannelPointer ((size_t) ch);
+            for (int i = 0; i < n; ++i)
+            {
+                float x = d[i];
+                for (int s = 0; s < stages; ++s)
+                {
+                    auto& st = z[(size_t) (s * 2 + ch)];
+                    const float y = b0 * x + st[0];
+                    st[0] = b1 * x - a1 * y + st[1];
+                    st[1] = b2 * x - a2 * y;
+                    x = y;
+                }
+                d[i] = x;
+            }
+        }
+    }
+
+private:
+    float sr = 44100.0f;
+    std::array<std::array<float, 2>, maxStages * 2> z {};
+};
+
+//==============================================================================
+// CLIPPER: recorte suave/duro con sobremuestreo x4 (tipo StandardCLIP / KClip).
+class Clipper
+{
+public:
+    void prepare (int maxBlock, int numCh)
+    {
+        os = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) numCh, 2,
+                juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+        os->initProcessing ((size_t) maxBlock);
+        bypass.prepare (latency());
+    }
+    int latency() const { return os ? (int) std::round (os->getLatencyInSamples()) : 0; }
+    void reset() { if (os) os->reset(); bypass.reset(); }
+
+    void process (juce::dsp::AudioBlock<float>& block, bool on, float driveDb, float ceilingDb, float soft)
+    {
+        if (! on)
+        {
+            bypass.process (block);
+            return;
+        }
+        auto up = os->processSamplesUp (block);
+        {
+            const float g = dbToGain (driveDb);
+            const float c = dbToGain (ceilingDb);
+            const float k = c * (1.0f - juce::jlimit (0.0f, 0.95f, soft));
+            const float span = c - k;
+            for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+            {
+                auto* d = up.getChannelPointer (ch);
+                for (size_t i = 0; i < up.getNumSamples(); ++i)
+                {
+                    const float x = d[i] * g;
+                    const float a = std::abs (x);
+                    float y = a;
+                    if (a > k)
+                        y = span > 1.0e-6f ? k + span * std::tanh ((a - k) / span) : c;
+                    d[i] = std::copysign (juce::jmin (y, c), x);
+                }
+            }
+        }
+        os->processSamplesDown (block);
+    }
+
+private:
+    std::unique_ptr<juce::dsp::Oversampling<float>> os;
+    BypassDelay bypass;
+};
+
+//==============================================================================
+// LIMITER: limitador de picos con lookahead de 1.5 ms (tipo Pro-L).
+class Limiter
+{
+public:
+    void prepare (double sampleRate, int numCh)
+    {
+        sr = (float) sampleRate;
+        look = juce::jmax (1, (int) std::round (0.0015 * sampleRate));
+        channels = juce::jmin (2, numCh);
+        for (auto& b : buf) b.assign ((size_t) look + 1, 0.0f);
+        peaks.assign ((size_t) look + 1, 0.0f);
+        reset();
+    }
+    int latency() const { return look; }
+    void reset()
+    {
+        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        std::fill (peaks.begin(), peaks.end(), 0.0f);
+        pos = 0; gain = 1.0f; minGain = 1.0f;
+    }
+    float takeMinGain() { const float m = minGain; minGain = 1.0f; return m; }
+
+    void process (juce::dsp::AudioBlock<float>& block, bool on, float driveDb, float releaseMs, float ceilingDb)
+    {
+        const float pre = on ? dbToGain (driveDb) : 1.0f;
+        const float ceil = dbToGain (ceilingDb);
+        const float attC = 1.0f - std::exp (-5.0f / (float) look);
+        const float relC = 1.0f - std::exp (-1.0f / (juce::jmax (1.0f, releaseMs) * 0.001f * sr));
+        const int n = (int) block.getNumSamples();
+        const int size = look + 1;
+        const int nch = juce::jmin (channels, (int) block.getNumChannels());
+
+        for (int i = 0; i < n; ++i)
+        {
+            float pk = 0;
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                const float x = block.getSample (ch, i) * pre;
+                buf[(size_t) ch][(size_t) pos] = x;
+                pk = juce::jmax (pk, std::abs (x));
+            }
+            peaks[(size_t) pos] = pk;
+            const int outPos = (pos + 1) % size; // muestra más antigua = salida retrasada
+            pos = outPos;
+
+            float g = 1.0f;
+            if (on)
+            {
+                float mx = 0;
+                for (float p : peaks) mx = juce::jmax (mx, p);
+                const float target = mx > ceil ? ceil / mx : 1.0f;
+                gain += (target < gain ? attC : relC) * (target - gain);
+                g = gain;
+                minGain = juce::jmin (minGain, g);
+            }
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                float y = buf[(size_t) ch][(size_t) outPos] * g;
+                if (on) y = juce::jlimit (-ceil, ceil, y); // seguridad final
+                block.setSample (ch, i, y);
+            }
+        }
+    }
+
+private:
+    float sr = 44100.0f, gain = 1.0f, minGain = 1.0f;
+    int look = 64, channels = 2, pos = 0;
+    std::array<std::vector<float>, 2> buf;
+    std::vector<float> peaks;
+};
+
+} // namespace bassdsp

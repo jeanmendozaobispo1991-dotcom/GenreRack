@@ -1,0 +1,79 @@
+# BassRack
+
+Rack de efectos VST3 para **bass music** (dubstep, riddim, neuro / DnB, brostep).
+Reúne en un solo plugin los procesos que los productores más conocidos del género
+usan en sus drops. Es el primer rack de **GenreRack**: después vendrán EDM y
+Progressive House.
+
+> No copia ningún plugin comercial. Cada módulo implementa el **proceso** que se hace
+> con ese tipo de herramienta. Los nombres entre paréntesis solo indican en qué se inspira.
+
+## Cadena de señal
+
+```
+Entrada ─► 1 SPLIT ─┬─ medios ─► 2 DRIVE ─► 3 FORMANT ─► 4 OTT ─► 5 DISPERSOR ─┐
+                    └─ sub (mono, saturación suave, alineado en latencia) ─────┤
+                                                                               ▼
+              Salida ◄─ 9 LIMITER ◄─ 8 CLIPPER ◄─ 7 EQ ◄─ 6 LFO / SIDECHAIN (suma)
+```
+
+| # | Módulo | Qué hace | Inspirado en |
+|---|--------|----------|--------------|
+| 1 | Split sub / mids | Cruce Linkwitz-Riley: el sub va limpio y en mono, los medios reciben toda la agresividad | Calyx & Teebee (separar en bandas), Kilohearts Multipass |
+| 2 | Drive | 5 tipos de distorsión (tubo, duro, plegado, rectificado, bitcrush), asimetría y tono, con sobremuestreo x4 | iZotope Trash (Noisia, Skrillex, Sullivan King), Ohmicide, Saturn |
+| 3 | Formant | 3 filtros que forman las vocales A-E-I-O-U; el LFO puede moverlas para lograr un bajo que "habla" | Bajos de formantes estilo Skrillex |
+| 4 | Multibanda OTT | Compresión hacia arriba y hacia abajo en 3 bandas (88 Hz / 2.5 kHz) con depth, tiempo, arriba, abajo | Preset OTT de Ableton / Xfer OTT |
+| 5 | Dispersor | Hasta 32 filtros all-pass en cadena: rota la fase y da golpe sin subir picos | Kilohearts Disperser (Noisia) |
+| 6 | LFO / Sidechain | Volumen rítmico sincronizado al tempo (6 formas) o ducking con un kick por la entrada sidechain; destino: todo, solo sub o solo medios | Xfer LFO Tool, sidechain al kick |
+| 7 | EQ | Low cut, campana para domar resonancias, high cut | FabFilter Pro-Q |
+| 8 | Clipper | Recorte suave o duro con sobremuestreo x4 | StandardCLIP, KClip |
+| 9 | Limiter | Limitador de picos con lookahead de 1.5 ms y techo | FabFilter Pro-L |
+
+Global: entrada, salida y **mix** (mezcla paralela con la señal seca, alineada en latencia).
+
+Un módulo apagado no colorea el sonido: con todo apagado, el plugin devuelve la señal
+idéntica bit a bit, solo con la latencia (unos 4 ms).
+
+## Presets de fábrica
+
+| Preset | Idea |
+|--------|------|
+| Init (todo apagado) | Punto de partida neutro |
+| Brostep Growl 2011 | Distorsión fuerte + OTT agresivo (Trash/Ohmicide + OTT) |
+| Bajo que habla (formantes) | Distorsión dura + vocales movidas por el LFO a 1/8 |
+| Neuro Midrange | Sub aparte, medios plegados, OTT, dispersor y EQ (Noisia, Calyx & Teebee) |
+| Riddim Wub | Wobble de volumen a 1/8 solo en los medios |
+| Sidechain clásico 1/4 | Bombeo a negras sincronizado al tempo |
+| Kick duck solo sub (SC externo) | El kick por sidechain aparta solo el sub |
+| Disperser punch | Rotación de fase en graves + saturación leve |
+| Bus de drop fuerte | OTT ligero + clipper + limitador para el bus de bajos |
+| Sub limpio + mids sucios | La regla de oro: sub mono saturado suave, medios rectificados |
+
+## Sidechain en Ableton Live
+
+1. Pon BassRack en la pista del bajo.
+2. En el dispositivo, abre la sección **Sidechain** y elige la pista del kick.
+3. En el módulo 6 elige **Fuente: Sidechain externo** y **Destino: Solo sub**.
+4. Ajusta **SC umbral** hasta ver que el volumen baja con cada golpe.
+
+## Descargar (Windows)
+
+Cada push compila el plugin en GitHub Actions. Entra a **Actions → la última
+ejecución → Artifacts → BassRack-Windows**, descomprime el zip y copia
+`BassRack.vst3` en `C:\Program Files\Common Files\VST3\`. También incluye
+`BassRack.exe` (standalone) para probarlo sin DAW.
+
+## Compilar tú mismo
+
+```bash
+cmake -S BassRack -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target BassRack_VST3
+```
+
+Prueba offline del DSP (pasa un bajo + kick por todos los presets):
+
+```bash
+cmake -S BassRack -B build -DBASSRACK_TESTS=ON
+cmake --build build --config Release --target BassRackTest
+./build/BassRackTest_artefacts/Release/BassRackTest 48000 512
+```
