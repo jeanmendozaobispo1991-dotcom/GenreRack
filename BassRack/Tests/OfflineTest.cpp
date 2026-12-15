@@ -190,6 +190,29 @@ int main (int argc, char** argv)
         std::printf ("  %-36s esperado %6.1f dB  medido %6.2f dB  %s\n", c.name, c.expect, got, ok ? "OK" : "FALLO");
     }
 
+    // ---- Multibanda por módulo ----
+    std::printf ("\nMultibanda por modulo:\n");
+    struct MbCase { const char* name; std::function<void()> setup; float freq; std::function<bool (float)> ok; const char* expect; };
+    auto drvBase = [&] { set ("drvOn", 1); set ("drvType", 1); set ("drvAmount", 30); };
+    std::vector<MbCase> mbCases {
+        { "Drive Duro 30 dB sin MB, 60 Hz", [&] { drvBase(); }, 60.0f, [] (float g) { return g > 6.0f; }, "> +6 dB (distorsiona)" },
+        { "Drive MB graves OFF, 60 Hz", [&] { drvBase(); set ("drvMb", 1); set ("drvB1", 0); }, 60.0f, [] (float g) { return std::abs (g) < 0.3f; }, "0 dB (limpio)" },
+        { "Drive MB graves OFF, 1 kHz", [&] { drvBase(); set ("drvMb", 1); set ("drvB1", 0); }, 1000.0f, [] (float g) { return g > 6.0f; }, "> +6 dB (distorsiona)" },
+        { "Drive MB, Mix 0, tono en el cruce 200 Hz", [&] { drvBase(); set ("drvMix", 0); set ("drvMb", 1); set ("drvB1", 0); }, 200.0f, [] (float g) { return std::abs (g) < 0.1f; }, "0 dB (sin cancelacion)" },
+        { "Drive MB, Mix 0, tono en el cruce 2.5 kHz", [&] { drvBase(); set ("drvMix", 0); set ("drvMb", 1); set ("drvB3", 0); }, 2500.0f, [] (float g) { return std::abs (g) < 0.1f; }, "0 dB (sin cancelacion)" },
+        { "Drive MB 3 bandas OFF, 200 Hz", [&] { drvBase(); set ("drvMb", 1); set ("drvB1", 0); set ("drvB2", 0); set ("drvB3", 0); }, 200.0f, [] (float g) { return std::abs (g) < 0.1f; }, "0 dB (todo limpio)" },
+        { "Clipper MB solo graves, 1 kHz", [&] { set ("clipOn", 1); set ("clipDrive", 18); set ("clipMb", 1); set ("clipB2", 0); set ("clipB3", 0); }, 1000.0f, [] (float g) { return std::abs (g) < 0.3f; }, "0 dB (no lo toca)" },
+        { "Clipper MB solo graves, 60 Hz", [&] { set ("clipOn", 1); set ("clipDrive", 18); set ("clipMb", 1); set ("clipB2", 0); set ("clipB3", 0); }, 60.0f, [] (float g) { return g > 3.0f; }, "> +3 dB (recorta)" },
+        { "OTT MB graves OFF, 60 Hz", [&] { set ("ottOn", 1); set ("ottDepth", 100); set ("ottMb", 1); set ("ottB1", 0); }, 60.0f, [] (float g) { return std::abs (g) < 0.3f; }, "0 dB (no lo toca)" },
+    };
+    for (auto& c : mbCases)
+    {
+        const float got = measure (c.setup, c.freq, false);
+        const bool ok = c.ok (got);
+        allOk &= ok;
+        std::printf ("  %-42s %+7.2f dB  esperado %-24s %s\n", c.name, got, c.expect, ok ? "OK" : "FALLO");
+    }
+
     // ---- Audition: campana en 1 kHz, se escucha solo esa zona ----
     {
         auto withAudition = [&] (float f) { return measure ([&] { set ("eqOn", 1); set ("eqA5Gain", 6); proc.eqAudition.store (4); }, f, false); };

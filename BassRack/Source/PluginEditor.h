@@ -34,8 +34,9 @@ public:
     void addToggle (const juce::String& id, const juce::String& label);
     void setDisplay (std::unique_ptr<ui::Display> d);
     void addExtra (juce::Component& c, int height);
+    void enableMultiband (const juce::String& prefix);
     void refreshPower (bool force = false);
-    void repaintDisplay() { if (display) display->repaint(); }
+    void repaintDisplay() { if (display) display->repaint(); if (bandBar) bandBar->repaint(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -64,6 +65,11 @@ private:
     std::vector<Choice> choices;
     std::vector<Toggle> toggles;
     std::vector<std::pair<juce::Component*, int>> extras;
+    juce::TextButton mbButton { "MB" };
+    std::unique_ptr<BA> mbAtt;
+    std::atomic<float>* mbParam = nullptr;
+    std::unique_ptr<ui::BandBar> bandBar;
+    bool lastMb = false;
 };
 
 //==============================================================================
@@ -94,6 +100,7 @@ private:
     BassRackProcessor& proc;
     RackLookAndFeel lnf;
     RackContent content;
+    juce::TooltipWindow tooltips { this, 500 }; // muestra las ayudas al pasar el mouse
 
     juce::ComboBox presetBox;
     juce::TextButton prevBtn { "<" }, nextBtn { ">" };

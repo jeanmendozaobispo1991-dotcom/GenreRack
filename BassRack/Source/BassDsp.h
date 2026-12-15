@@ -536,4 +536,93 @@ private:
     std::vector<float> peaks;
 };
 
+//==============================================================================
+// MULTIBANDA POR MÓDULO: divide en graves / medios / altos (Linkwitz-Riley 24 dB/oct).
+// Las bandas encendidas se juntan en "sel" y el efecto las procesa UNA sola vez;
+// las apagadas quedan en el bloque original y pasan limpias (luego se alinean en latencia).
+class Crossover3
+{
+public:
+    void prepare (double sampleRate, int maxBlock)
+    {
+        sr = sampleRate;
+        sel.setSize (2, maxBlock);
+        lastF1 = lastF2 = -1.0f;
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto* f : { &lp1, &hp1, &lp2, &hp2, &apLp, &apHp })
+            for (auto& ch : f->z) for (auto& st : ch) st = { 0.0, 0.0 };
+    }
+
+    // Deja en "block" las bandas apagadas y devuelve un bloque con la suma de las encendidas
+    juce::dsp::AudioBlock<float> split (juce::dsp::AudioBlock<float>& block, float f1, float f2, const bool on[3])
+    {
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+        const int n = (int) block.getNumSamples();
+        f1 = juce::jlimit (20.0f, 18000.0f, f1);
+        f2 = juce::jlimit (f1 * 1.25f, 20000.0f, f2);
+        if (f1 != lastF1) { lastF1 = f1; lp1.design (f1, sr, false); hp1.design (f1, sr, true); }
+        if (f2 != lastF2) { lastF2 = f2; lp2.design (f2, sr, false); hp2.design (f2, sr, true); apLp.design (f2, sr, false); apHp.design (f2, sr, true); }
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            float* x = block.getChannelPointer ((size_t) ch);
+            float* s = sel.getWritePointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const double in = x[i];
+                double lo = lp1.process (ch, in), rest = hp1.process (ch, in);
+                lo = apLp.process (ch, lo) + apHp.process (ch, lo); // misma rotación de fase que sufre el resto en f2
+                const double mid = lp2.process (ch, rest), hi = hp2.process (ch, rest);
+                const double picked = (on[0] ? lo : 0.0) + (on[1] ? mid : 0.0) + (on[2] ? hi : 0.0);
+                s[i] = (float) picked;
+                x[i] = (float) (lo + mid + hi - picked);
+            }
+        }
+        return juce::dsp::AudioBlock<float> (sel.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+    }
+
+private:
+    // Linkwitz-Riley de 8º orden (48 dB/oct) = Butterworth de 4º orden al cuadrado: 4 secciones biquad
+    struct LR8
+    {
+        struct C { double b0, b1, b2, a1, a2; };
+        std::array<C, 4> c {};
+        std::array<std::array<std::array<double, 2>, 4>, 2> z {};
+
+        void design (double f, double fs, bool high)
+        {
+            static const double qs[4] { 0.54119610, 1.30656296, 0.54119610, 1.30656296 };
+            const double w0 = juce::MathConstants<double>::twoPi * juce::jlimit (10.0, 0.45 * fs, f) / fs;
+            const double cw = std::cos (w0), sw = std::sin (w0);
+            for (int k = 0; k < 4; ++k)
+            {
+                const double alpha = sw / (2.0 * qs[k]), a0 = 1.0 + alpha;
+                const double b0 = high ? (1 + cw) / 2 : (1 - cw) / 2, b1 = high ? -(1 + cw) : 1 - cw;
+                c[(size_t) k] = { b0 / a0, b1 / a0, b0 / a0, -2.0 * cw / a0, (1.0 - alpha) / a0 };
+            }
+        }
+        double process (int ch, double x)
+        {
+            for (int k = 0; k < 4; ++k)
+            {
+                auto& st = z[(size_t) ch][(size_t) k];
+                const auto& q = c[(size_t) k];
+                const double y = q.b0 * x + st[0];
+                st[0] = q.b1 * x - q.a1 * y + st[1];
+                st[1] = q.b2 * x - q.a2 * y;
+                x = y;
+            }
+            return x;
+        }
+    };
+
+    double sr = 44100.0;
+    float lastF1 = -1.0f, lastF2 = -1.0f;
+    LR8 lp1, hp1, lp2, hp2, apLp, apHp;
+    juce::AudioBuffer<float> sel;
+};
+
 } // namespace bassdsp

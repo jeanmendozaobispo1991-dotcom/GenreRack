@@ -34,6 +34,27 @@ Global: entrada, salida y **mix** (mezcla paralela con la señal seca, alineada 
 Un módulo apagado no colorea el sonido: con todo apagado, el plugin devuelve la señal
 idéntica bit a bit, solo con la latencia (unos 4 ms).
 
+## Multibanda por módulo (MB)
+
+Drive, Formant, OTT, Dispersor y Clipper tienen un botón **MB** en su cabecera. Al activarlo
+aparece una barra con **graves / medios / altos**, todas encendidas (el efecto sigue actuando en
+todo). Luego:
+
+- **Clic en una banda** para apagarla: el efecto deja de actuar ahí y esa banda pasa limpia.
+- **Arrastra las divisiones** para agrandar o achicar cada banda (cruce graves 30 Hz-2 kHz,
+  cruce agudos 300 Hz-16 kHz).
+
+Cómo procesa (pensado para ser eficiente):
+- La señal se divide **antes** del efecto con filtros Linkwitz-Riley de **48 dB/oct**. Las bandas
+  encendidas se juntan y pasan **una sola vez** por el efecto, así que el consumo es el mismo que
+  sin MB (solo se suman los filtros de división). Las bandas apagadas se vuelven a sumar limpias,
+  alineadas en latencia.
+- Con MB apagado, o con las 3 bandas encendidas, el efecto trabaja sobre toda la señal sin filtros extra.
+- Medido: Drive Duro 30 dB con graves apagados deja un tono de 60 Hz en +0.01 dB (limpio)
+  mientras distorsiona 1 kHz (+14.8 dB); en los puntos de cruce no hay cancelaciones (±0.02 dB).
+
+El EQ y el Limiter no tienen MB: trabajan sobre la mezcla completa.
+
 ## Interfaz
 
 - **Analizador de espectro** de la salida en tiempo real (FFT 4096, pendiente +3 dB/oct).
@@ -62,6 +83,7 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 | Kick duck solo sub (SC externo) | El kick por sidechain aparta solo el sub |
 | Disperser punch | Rotación de fase en graves + saturación leve |
 | Bus de drop fuerte | OTT ligero + clipper + limitador para el bus de bajos |
+| Drop multibanda (MB) | Drive y OTT solo en medios y altos, dispersor solo en graves |
 | Sub limpio + mids sucios | La regla de oro: sub mono saturado suave, medios rectificados |
 
 ## EQ de 8 bandas (funciones de EQ Eight)

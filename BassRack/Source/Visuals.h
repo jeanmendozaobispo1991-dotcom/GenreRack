@@ -658,4 +658,133 @@ private:
     float hold[2] { -60.0f, -60.0f };
 };
 
+//==============================================================================
+// Barra multibanda de un módulo: graves / medios / altos.
+//  - arrastrar una división: cambia dónde termina una banda y empieza la otra
+//  - clic en una zona: apaga / enciende el efecto en esa banda
+class BandBar : public Component, public SettableTooltipClient
+{
+public:
+    BandBar (AudioProcessorValueTreeState& s, const String& prefix, Colour a) : state (s), accent (a)
+    {
+        ids[0] = prefix + "X1";
+        ids[1] = prefix + "X2";
+        for (int b = 0; b < 3; ++b)
+            bandIds[b] = prefix + "B" + String (b + 1);
+        setTooltip ("Arrastra las divisiones para cambiar las bandas. Clic en una banda: el efecto se apaga / enciende ahi.");
+    }
+
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (col::screen);
+        g.fillRoundedRectangle (r, 5.0f);
+        const float xs[4] { r.getX(), xOf (val (ids[0])), xOf (val (ids[1])), r.getRight() };
+        static const char* names[3] { "GRAVES", "MEDIOS", "ALTOS" };
+        for (int b = 0; b < 3; ++b)
+        {
+            auto z = Rectangle<float>::leftTopRightBottom (xs[b], r.getY(), xs[b + 1], r.getBottom()).reduced (1.0f, 1.0f);
+            const bool on = val (bandIds[b]) > 0.5f;
+            if (on)
+            {
+                g.setColour (accent.withAlpha (b == hoverZone ? 0.42f : 0.30f));
+                g.fillRoundedRectangle (z, 4.0f);
+            }
+            else
+            {
+                Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (z.toNearestInt());
+                g.setColour (col::muted.withAlpha (0.18f));
+                for (float x = z.getX() - z.getHeight(); x < z.getRight(); x += 7.0f)
+                    g.drawLine (x, z.getBottom(), x + z.getHeight(), z.getY(), 1.0f);
+            }
+            g.setColour (on ? col::text : col::muted);
+            g.setFont (Fonts::make (10.5f, 2));
+            if (z.getWidth() > 30.0f)
+                g.drawText (on ? names[b] : "OFF", z, Justification::centred);
+        }
+        // Divisiones con su frecuencia
+        for (int d = 0; d < 2; ++d)
+        {
+            const float x = xs[d + 1];
+            g.setColour (d == dragDiv || d == hoverDiv ? accent.brighter (0.4f) : col::text.withAlpha (0.85f));
+            g.fillRoundedRectangle (x - 1.5f, r.getY() + 2.0f, 3.0f, r.getHeight() - 4.0f, 1.5f);
+            const float f = val (ids[d]);
+            const String t = f >= 1000.0f ? String (f / 1000.0f, 1) + "k" : String (roundToInt (f));
+            g.setFont (Fonts::make (9.5f, 1));
+            g.setColour (col::muted);
+            g.drawText (t, Rectangle<float> (x + 3.0f, r.getY() + 1.0f, 34.0f, 11.0f), Justification::centredLeft);
+        }
+    }
+
+    void mouseMove (const MouseEvent& e) override
+    {
+        const int d = divAt (e.position.x);
+        const int z = d < 0 ? zoneAt (e.position.x) : -1;
+        setMouseCursor (d >= 0 ? MouseCursor::LeftRightResizeCursor : MouseCursor::PointingHandCursor);
+        if (d != hoverDiv || z != hoverZone) { hoverDiv = d; hoverZone = z; repaint(); }
+    }
+    void mouseExit (const MouseEvent&) override { hoverDiv = hoverZone = -1; repaint(); }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        dragDiv = divAt (e.position.x);
+        if (dragDiv >= 0)
+            if (auto* p = state.getParameter (ids[dragDiv])) p->beginChangeGesture();
+    }
+
+    void mouseDrag (const MouseEvent& e) override
+    {
+        if (dragDiv < 0) return;
+        auto r = getLocalBounds().toFloat();
+        const float n = jlimit (0.0f, 1.0f, (e.position.x - r.getX()) / r.getWidth());
+        float f = 20.0f * std::pow (1000.0f, n);
+        if (dragDiv == 0) f = jlimit (30.0f, jmin (2000.0f, val (ids[1]) / 1.25f), f);
+        else              f = jlimit (jmax (300.0f, val (ids[0]) * 1.25f), 16000.0f, f);
+        set (ids[dragDiv], f);
+        repaint();
+    }
+
+    void mouseUp (const MouseEvent& e) override
+    {
+        if (dragDiv >= 0)
+        {
+            if (auto* p = state.getParameter (ids[dragDiv])) p->endChangeGesture();
+            dragDiv = -1;
+            return;
+        }
+        if (e.mouseWasDraggedSinceMouseDown()) return;
+        const int z = zoneAt (e.position.x);
+        if (z >= 0)
+            set (bandIds[z], val (bandIds[z]) > 0.5f ? 0.0f : 1.0f);
+        repaint();
+    }
+
+private:
+    float val (const String& pid) const { return state.getRawParameterValue (pid)->load(); }
+    void set (const String& pid, float v)
+    {
+        if (auto* p = state.getParameter (pid))
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+    }
+    float xOf (float f) const { auto r = getLocalBounds().toFloat(); return r.getX() + r.getWidth() * freqToNorm (f); }
+    int divAt (float x) const
+    {
+        for (int d = 0; d < 2; ++d)
+            if (std::abs (x - xOf (val (ids[d]))) < 7.0f) return d;
+        return -1;
+    }
+    int zoneAt (float x) const
+    {
+        if (x < xOf (val (ids[0]))) return 0;
+        if (x < xOf (val (ids[1]))) return 1;
+        return 2;
+    }
+
+    AudioProcessorValueTreeState& state;
+    Colour accent;
+    String ids[2], bandIds[3];
+    int dragDiv = -1, hoverDiv = -1, hoverZone = -1;
+};
+
 } // namespace ui

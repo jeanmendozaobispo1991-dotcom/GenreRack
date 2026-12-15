@@ -91,6 +91,19 @@ AudioProcessorValueTreeState::ParameterLayout BassRackProcessor::createLayout()
     l.add (fp ("lfoFormant", "LFO a vocal", 0, 100, 0, " %", 0));
     l.add (fp ("duckSens", "SC umbral", -60, 0, -24, " dB"));
     l.add (fp ("duckRelease", "SC release", 10, 600, 120, " ms", 0, 120));
+    // Multibanda por módulo: botón MB, dos cruces móviles y graves / medios / altos encendidos por defecto
+    for (auto [pre, name] : { std::pair<const char*, const char*> { "drv", "Drive" }, { "fmt", "Formant" }, { "ott", "OTT" },
+                              { "dsp", "Dispersor" }, { "clip", "Clipper" } })
+    {
+        const String pr (pre), nm (name);
+        l.add (bp (pr + "Mb", nm + " multibanda", false));
+        l.add (fp (pr + "X1", nm + " cruce graves", 30, 2000, 200, " Hz", 0, 200));
+        l.add (fp (pr + "X2", nm + " cruce agudos", 300, 16000, 2500, " Hz", 0, 2500));
+        l.add (bp (pr + "B1", nm + " graves", true));
+        l.add (bp (pr + "B2", nm + " medios", true));
+        l.add (bp (pr + "B3", nm + " altos", true));
+    }
+
     // 7. EQ (flujo de trabajo del EQ Eight de Ableton)
     eq8::addParams (l);
     // 8. Clipper
@@ -150,6 +163,12 @@ static std::vector<FactoryPreset> makePresets()
           "Para el bus de bajos del drop: OTT ligero, clipper y limitador para volumen tipo -7 LUFS.",
           { { "ottOn", 1 }, { "ottDepth", 25 }, { "clipOn", 1 }, { "clipDrive", 6 }, { "clipSoft", 20 },
             { "clipCeiling", -0.5f }, { "limOn", 1 }, { "limDrive", 3 }, { "limRelease", 40 } } },
+        { "Drop multibanda (MB)",
+          "Drive y OTT solo en medios y altos (graves limpios) y dispersor solo en los graves para dar golpe.",
+          { { "drvOn", 1 }, { "drvType", 1 }, { "drvAmount", 26 }, { "drvMb", 1 }, { "drvB1", 0 }, { "drvX1", 180 },
+            { "ottOn", 1 }, { "ottDepth", 55 }, { "ottMb", 1 }, { "ottB1", 0 }, { "ottX1", 180 },
+            { "dspOn", 1 }, { "dspAmount", 16 }, { "dspFreq", 120 }, { "dspMb", 1 }, { "dspB2", 0 }, { "dspB3", 0 }, { "dspX1", 180 },
+            { "clipOn", 1 }, { "clipDrive", 3 }, { "limOn", 1 } } },
         { "Sub limpio + mids sucios",
           "La regla de oro: sub mono con saturacion suave y toda la agresividad en los medios.",
           { { "splitOn", 1 }, { "splitFreq", 100 }, { "subMono", 1 }, { "subDrive", 15 }, { "drvOn", 1 },
@@ -168,6 +187,17 @@ BassRackProcessor::BassRackProcessor()
 {
     for (auto& g : ottGr) g.store (0.0f);
     eqRefs = std::make_unique<eq8::ParamRefs> (apvts);
+    const char* prefixes[mbCount] { "drv", "fmt", "ott", "dsp", "clip" };
+    for (int i = 0; i < mbCount; ++i)
+    {
+        const String pr (prefixes[i]);
+        auto& m = mbs[(size_t) i];
+        m.mb = apvts.getRawParameterValue (pr + "Mb");
+        m.x1 = apvts.getRawParameterValue (pr + "X1");
+        m.x2 = apvts.getRawParameterValue (pr + "X2");
+        for (int b = 0; b < 3; ++b)
+            m.band[(size_t) b] = apvts.getRawParameterValue (pr + "B" + String (b + 1));
+    }
 }
 
 bool BassRackProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -208,6 +238,13 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     clipper.prepare (maxBlock, 2);
     eqEight.prepare (sampleRate, maxBlock);
     limiter.prepare (sampleRate, 2);
+    for (int i = 0; i < mbCount; ++i)
+    {
+        auto& m = mbs[(size_t) i];
+        m.latency = i == mbDrive ? drive.latency() : (i == mbClip ? clipper.latency() : 0);
+        m.xo.prepare (sampleRate, maxBlock);
+        m.restDelay.prepare (m.latency);
+    }
 
     subDelay.prepare (spec);
     subDelay.setDelay ((float) drive.latency());
@@ -359,8 +396,13 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         // 2-5. Cadena de medios
         dsp::AudioBlock<float> mid (midBuf.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
-        drive.process (mid, on ("drvOn"), (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f,
-                       p ("drvTone"), p ("drvMix") / 100.0f);
+        if (on ("drvOn"))
+            runMultiband (mbDrive, mid, [&] (dsp::AudioBlock<float>& b)
+            {
+                drive.process (b, true, (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f, p ("drvTone"), p ("drvMix") / 100.0f);
+            });
+        else
+            drive.process (mid, false, 0, 0, 0, 20000, 0); // apagado: solo retardo (latencia constante)
 
         if (on ("fmtOn"))
         {
@@ -368,14 +410,19 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             const float mod = on ("lfoOn") ? p ("lfoFormant") / 100.0f * 4.0f : 0.0f;
             for (int i = 0; i < n; ++i)
                 vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
-            formant.process (mid, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
+            runMultiband (mbFormant, mid, [&] (dsp::AudioBlock<float>& b)
+            {
+                formant.process (b, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
+            });
             vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
         }
 
         if (on ("ottOn"))
         {
-            ott.process (mid, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f,
-                         p ("ottOut"));
+            runMultiband (mbOtt, mid, [&] (dsp::AudioBlock<float>& b)
+            {
+                ott.process (b, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f, p ("ottOut"));
+            });
             for (int b = 0; b < 3; ++b)
                 ottGr[(size_t) b].store (ott.getBandGainDb (b));
         }
@@ -383,7 +430,10 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             for (auto& g : ottGr) g.store (0.0f);
 
         if (on ("dspOn"))
-            disperser.process (mid, (int) p ("dspAmount"), p ("dspFreq"), p ("dspPinch"));
+            runMultiband (mbDisperser, mid, [&] (dsp::AudioBlock<float>& b)
+            {
+                disperser.process (b, (int) p ("dspAmount"), p ("dspFreq"), p ("dspPinch"));
+            });
 
         // Sub: mono + saturacion suave + nivel, alineado con la latencia del drive
         const float subG = bassdsp::dbToGain (p ("subGain"));
@@ -437,7 +487,13 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         }
 
         // 8. Clipper  9. Limiter (siempre en la ruta para latencia constante)
-        clipper.process (outBlock, on ("clipOn"), p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
+        if (on ("clipOn"))
+            runMultiband (mbClip, outBlock, [&] (dsp::AudioBlock<float>& b)
+            {
+                clipper.process (b, true, p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
+            });
+        else
+            clipper.process (outBlock, false, 0, 0, 0);
         limiter.process (outBlock, on ("limOn"), p ("limDrive"), p ("limRelease"), p ("limCeiling"));
 
         // Salida + mezcla global con la señal seca alineada

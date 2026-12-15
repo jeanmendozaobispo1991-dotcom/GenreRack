@@ -276,8 +276,33 @@ void ModulePanel::addExtra (Component& c, int height)
     addAndMakeVisible (c);
 }
 
+void ModulePanel::enableMultiband (const String& prefix)
+{
+    mbButton.setClickingTogglesState (true);
+    mbButton.setColour (TextButton::buttonColourId, col::track);
+    mbButton.setColour (TextButton::buttonOnColourId, accent);
+    mbButton.setColour (TextButton::textColourOffId, col::muted);
+    mbButton.setColour (TextButton::textColourOnId, col::bg);
+    mbButton.setTooltip ("Multibanda: el efecto actua solo en las bandas que dejes encendidas");
+    addAndMakeVisible (mbButton);
+    mbAtt = std::make_unique<BA> (state, prefix + "Mb", mbButton);
+    mbParam = state.getRawParameterValue (prefix + "Mb");
+    bandBar = std::make_unique<ui::BandBar> (state, prefix, accent);
+    addChildComponent (*bandBar);
+}
+
 void ModulePanel::refreshPower (bool force)
 {
+    if (mbParam != nullptr)
+    {
+        const bool mb = mbParam->load() > 0.5f;
+        if (mb != lastMb || force)
+        {
+            lastMb = mb;
+            bandBar->setVisible (mb);
+            resized();
+        }
+    }
     const bool onState = powerParam == nullptr || powerParam->load() > 0.5f;
     if (onState == lastOn && ! force)
         return;
@@ -330,9 +355,18 @@ void ModulePanel::resized()
     r.removeFromTop (subtitle.isNotEmpty() ? 48 : 32);
     r.removeFromBottom (6);
 
+    if (mbParam != nullptr)
+        mbButton.setBounds (getWidth() - 74, 11, 34, 17);
     if (display != nullptr)
     {
-        display->setBounds (r.removeFromTop (78));
+        if (bandBar != nullptr && lastMb)
+        {
+            display->setBounds (r.removeFromTop (44));
+            r.removeFromTop (4);
+            bandBar->setBounds (r.removeFromTop (30));
+        }
+        else
+            display->setBounds (r.removeFromTop (78));
         r.removeFromTop (6);
     }
 
@@ -394,6 +428,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto drv = make ("DRIVE", "Distorsion x4 (Trash, Ohmicide, Saturn)", "drvOn", kAcc[1], 4);
     drv->setDisplay (std::make_unique<ui::DriveDisplay> (proc, kAcc[1]));
+    drv->enableMultiband ("drv");
     drv->addChoice ("drvType", "Tipo");
     drv->addKnob ("drvAmount", "Drive");
     drv->addKnob ("drvBias", "Asimetria");
@@ -402,6 +437,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto fmt = make ("FORMANT", "Bajo que habla (estilo Skrillex)", "fmtOn", kAcc[2], 2);
     fmt->setDisplay (std::make_unique<ui::FormantDisplay> (proc, kAcc[2]));
+    fmt->enableMultiband ("fmt");
     fmt->addKnob ("fmtVowel", "Vocal");
     fmt->addKnob ("fmtShift", "Shift");
     fmt->addKnob ("fmtRes", "Resonancia");
@@ -409,6 +445,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto ott = make ("MULTIBANDA OTT", "Comp. arriba/abajo, 3 bandas", "ottOn", kAcc[3], 3);
     ott->setDisplay (std::make_unique<ui::OttDisplay> (proc, kAcc[3]));
+    ott->enableMultiband ("ott");
     ott->addKnob ("ottDepth", "Depth");
     ott->addKnob ("ottTime", "Tiempo");
     ott->addKnob ("ottOut", "Salida");
@@ -417,6 +454,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto dsp = make ("DISPERSOR", "Rotacion de fase all-pass (Disperser)", "dspOn", kAcc[4], 3);
     dsp->setDisplay (std::make_unique<ui::DisperserDisplay> (proc, kAcc[4]));
+    dsp->enableMultiband ("dsp");
     dsp->addKnob ("dspAmount", "Etapas");
     dsp->addKnob ("dspFreq", "Frecuencia");
     dsp->addKnob ("dspPinch", "Pinch");
@@ -439,6 +477,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto clip = make ("CLIPPER", "Recorte x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
     clip->setDisplay (std::make_unique<ui::ClipDisplay> (proc, kAcc[7]));
+    clip->enableMultiband ("clip");
     clip->addKnob ("clipDrive", "Drive");
     clip->addKnob ("clipCeiling", "Techo");
     clip->addKnob ("clipSoft", "Suavidad");

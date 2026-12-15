@@ -67,6 +67,37 @@ private:
     bool on (const char* id) const { return p (id) > 0.5f; }
     void computeLfo (int numSamples, const juce::AudioBuffer<float>* sidechain);
 
+    // Multibanda por módulo (Drive, Formant, OTT, Dispersor, Clipper)
+    enum MbModule { mbDrive = 0, mbFormant, mbOtt, mbDisperser, mbClip, mbCount };
+    struct Multiband
+    {
+        std::atomic<float>* mb = nullptr, * x1 = nullptr, * x2 = nullptr;
+        std::array<std::atomic<float>*, 3> band {};
+        bassdsp::Crossover3 xo;
+        bassdsp::BypassDelay restDelay;
+        int latency = 0;
+    };
+    std::array<Multiband, mbCount> mbs;
+
+    // Procesa "fx" solo sobre las bandas encendidas; si MB está apagado o las 3 bandas están
+    // encendidas, el efecto actúa sobre toda la señal (sin filtros extra).
+    template <typename Fn>
+    void runMultiband (int idx, juce::dsp::AudioBlock<float>& block, Fn&& fx)
+    {
+        auto& m = mbs[(size_t) idx];
+        const bool on3[3] { m.band[0]->load() > 0.5f, m.band[1]->load() > 0.5f, m.band[2]->load() > 0.5f };
+        if (m.mb->load() < 0.5f || (on3[0] && on3[1] && on3[2]))
+        {
+            fx (block);
+            return;
+        }
+        auto sel = m.xo.split (block, m.x1->load(), m.x2->load(), on3);
+        fx (sel);
+        if (m.latency > 0)
+            m.restDelay.process (block); // bandas apagadas: limpias pero alineadas con el efecto
+        block.add (sel);
+    }
+
     std::vector<FactoryPreset> presets;
     int currentPreset = 0;
 
