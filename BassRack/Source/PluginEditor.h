@@ -24,7 +24,7 @@ public:
 
 //==============================================================================
 // Panel de un módulo: encendido + título + inspiración + gráfico + controles.
-class ModulePanel : public juce::Component
+class ModulePanel : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     ModulePanel (juce::AudioProcessorValueTreeState&, const juce::String& title, const juce::String& subtitle,
@@ -44,6 +44,12 @@ public:
 
     juce::String badge; // número de etapa en la cadena
     int choiceColumns = 0; // 0 = igual que las perillas
+    bool draggable = false; // se puede arrastrar desde la cabecera para cambiar el orden
+    std::function<void (const juce::MouseEvent&, int)> onHeaderDrag; // fase 0 = inicio, 1 = mover, 2 = soltar
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -72,6 +78,7 @@ private:
     std::atomic<float>* mbParam = nullptr;
     std::unique_ptr<ui::BandBar> bandBar;
     bool lastMb = false;
+    bool headerDrag = false;
 };
 
 //==============================================================================
@@ -114,7 +121,16 @@ private:
     std::unique_ptr<ui::EqModule> eqModule;
     std::unique_ptr<ui::ReverbModule> reverbModule;
     std::unique_ptr<ModulePanel> globalPanel;
-    std::vector<std::unique_ptr<ModulePanel>> row1, row2;
+    std::unique_ptr<ModulePanel> splitPanel, lfoPanel;                        // fijos al inicio
+    std::array<std::unique_ptr<ModulePanel>, BassRackProcessor::fxCount> fxPanels; // reordenables
+    std::array<int, BassRackProcessor::fxCount> fxUnits {};
+    std::vector<ModulePanel*> allPanels() const;
+    void layoutPanels (bool animate);
+    void updateBadges();
+    void handleDrag (int fx, const juce::MouseEvent& e, int phase);
+    juce::Rectangle<int> rowsArea, dropMarker;
+    int draggingFx = -1, dropIndex = -1, lastOrderVersion = -1;
+    juce::Point<int> dragOffset;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BassRackEditor)
 };

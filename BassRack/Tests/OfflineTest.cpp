@@ -38,7 +38,10 @@ int main (int argc, char** argv)
             set ("eqA4Gain", -5); set ("eqA4Q", 3); set ("eqA5Type", 4); set ("eqA5Freq", 1600); set ("eqA5Q", 6);
             set ("eqA7Gain", 2.5f); set ("eqA8On", 1); set ("eqA8Type", 7); set ("eqA8Freq", 14000);
         }
-        MessageManager::getInstance()->runDispatchLoopUntil (400); // deja correr el timer de la interfaz
+        if (argc > 4 && String (argv[4]) == "order")
+            proc.setOrder ({ BassRackProcessor::fxEq, BassRackProcessor::fxClip, BassRackProcessor::fxDrive, BassRackProcessor::fxFormant,
+                             BassRackProcessor::fxOtt, BassRackProcessor::fxDisperser, BassRackProcessor::fxReverb, BassRackProcessor::fxLimiter });
+        MessageManager::getInstance()->runDispatchLoopUntil (700); // deja correr el timer de la interfaz
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         File out (argv[2]);
         out.deleteFile();
@@ -356,6 +359,44 @@ int main (int argc, char** argv)
         const bool ok = c.ok (got);
         allOk &= ok;
         std::printf ("  %-42s %+7.2f dB  esperado %-24s %s\n", c.name, got, c.expect, ok ? "OK" : "FALLO");
+    }
+
+    // ---- Orden de la cadena: Clipper despues del EQ vs antes ----
+    {
+        auto peakWith = [&] (bool clipFirst)
+        {
+            proc.setCurrentProgram (0);
+            set ("eqOn", 1); set ("eqAdaptQ", 0); set ("eqA5Gain", 12); set ("clipOn", 1);
+            auto o = proc.getOrder();
+            if (clipFirst)
+            {
+                // mover el Clipper (6) antes del EQ (5)
+                std::array<int, BassRackProcessor::fxCount> n2 {};
+                int k = 0;
+                for (int v : o) if (v == BassRackProcessor::fxClip) {} else { if (v == BassRackProcessor::fxEq) n2[(size_t) k++] = BassRackProcessor::fxClip; n2[(size_t) k++] = v; }
+                proc.setOrder (n2);
+            }
+            proc.prepareToPlay (sr, prepBlock);
+            AudioBuffer<float> b (jmax (2, nCh), block);
+            MidiBuffer m;
+            float pk = 0;
+            long idx = 0;
+            for (int start = 0; start < (int) sr; start += block)
+            {
+                for (int i = 0; i < block; ++i, ++idx)
+                    for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                        b.setSample (ch, i, ch < 2 ? 0.5f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * idx / sr) : 0.0f);
+                proc.processBlock (b, m);
+                if (start > (int) sr / 2)
+                    for (int i = 0; i < block; ++i) pk = jmax (pk, std::abs (b.getSample (0, i)));
+            }
+            return Decibels::gainToDecibels (pk);
+        };
+        const float after = peakWith (false), before = peakWith (true);
+        const bool ok = after < 0.0f && before > 3.0f;
+        allOk &= ok;
+        std::printf ("\nOrden: EQ +12 dB -> Clipper: pico %+.2f dB | Clipper -> EQ +12 dB: pico %+.2f dB  %s\n", after, before, ok ? "OK" : "FALLO");
+        proc.resetOrder();
     }
 
     // ---- Audition: campana en 1 kHz, se escucha solo esa zona ----

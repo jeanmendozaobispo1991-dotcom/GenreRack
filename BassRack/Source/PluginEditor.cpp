@@ -313,6 +313,28 @@ void ModulePanel::refreshPower (bool force)
     repaint();
 }
 
+void ModulePanel::mouseMove (const MouseEvent& e)
+{
+    setMouseCursor (draggable && e.y < 46 ? MouseCursor::DraggingHandCursor : MouseCursor::NormalCursor);
+}
+
+void ModulePanel::mouseDown (const MouseEvent& e)
+{
+    headerDrag = draggable && e.y < 46 && onHeaderDrag != nullptr;
+    if (headerDrag) onHeaderDrag (e, 0);
+}
+
+void ModulePanel::mouseDrag (const MouseEvent& e)
+{
+    if (headerDrag) onHeaderDrag (e, 1);
+}
+
+void ModulePanel::mouseUp (const MouseEvent& e)
+{
+    if (headerDrag) onHeaderDrag (e, 2);
+    headerDrag = false;
+}
+
 void ModulePanel::paint (Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
@@ -330,6 +352,15 @@ void ModulePanel::paint (Graphics& g)
     g.setColour (col::text);
     g.setFont (ui::Fonts::make (16.0f, 2));
     g.drawText (title, left, 9, getWidth() - left - 30, 20, Justification::centredLeft);
+    if (draggable)
+    {
+        // agarradera: 2x3 puntos junto al número
+        g.setColour (col::muted.withAlpha (0.6f));
+        const float gx = (float) getWidth() - (mbParam != nullptr ? 86.0f : 46.0f), gy = 14.0f;
+        for (int row = 0; row < 3; ++row)
+            for (int c = 0; c < 2; ++c)
+                g.fillEllipse (gx + (float) c * 4.0f, gy + (float) row * 4.0f, 2.2f, 2.2f);
+    }
     if (badge.isNotEmpty())
     {
         auto bb = Rectangle<float> ((float) getWidth() - 34.0f, 11.0f, 24.0f, 17.0f);
@@ -431,7 +462,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     split->addKnob ("subGain", "Sub nivel");
     split->addKnob ("subDrive", "Sub sat.");
 
-    auto drv = make ("DRIVE", "Distorsion x4 (Trash, Ohmicide, Saturn)", "drvOn", kAcc[1], 4);
+    auto drv = make ("DRIVE", "Distorsion x4 (Trash, Ohmicide, Saturn)", "drvOn", kAcc[1], 2);
     drv->setDisplay (std::make_unique<ui::DriveDisplay> (proc, kAcc[1]));
     drv->enableMultiband ("drv");
     drv->addChoice ("drvType", "Tipo");
@@ -499,16 +530,23 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     lim->addKnob ("limRelease", "Release");
     lim->addKnob ("limCeiling", "Techo");
 
-    row1.push_back (std::move (split));
-    row1.push_back (std::move (drv));
-    row1.push_back (std::move (fmt));
-    row1.push_back (std::move (ott));
-    row1.push_back (std::move (dsp));
-    row2.push_back (std::move (lfo));
-    row2.push_back (std::move (rev));
-    row2.push_back (std::move (eq));
-    row2.push_back (std::move (clip));
-    row2.push_back (std::move (lim));
+    splitPanel = std::move (split);
+    lfoPanel = std::move (lfo);
+    fxPanels[BassRackProcessor::fxDrive] = std::move (drv);
+    fxPanels[BassRackProcessor::fxFormant] = std::move (fmt);
+    fxPanels[BassRackProcessor::fxOtt] = std::move (ott);
+    fxPanels[BassRackProcessor::fxDisperser] = std::move (dsp);
+    fxPanels[BassRackProcessor::fxReverb] = std::move (rev);
+    fxPanels[BassRackProcessor::fxEq] = std::move (eq);
+    fxPanels[BassRackProcessor::fxClip] = std::move (clip);
+    fxPanels[BassRackProcessor::fxLimiter] = std::move (lim);
+    fxUnits = { 2, 2, 2, 2, 3, 3, 2, 2 }; // ancho relativo de cada panel
+    for (int fx = 0; fx < BassRackProcessor::fxCount; ++fx)
+    {
+        fxPanels[(size_t) fx]->draggable = true;
+        fxPanels[(size_t) fx]->setTooltip ("Arrastra desde el titulo para cambiar el orden de la cadena");
+        fxPanels[(size_t) fx]->onHeaderDrag = [this, fx] (const MouseEvent& e, int phase) { handleDrag (fx, e, phase); };
+    }
 
     globalPanel = make ("GLOBAL", {}, {}, kAcc[9], 3);
     globalPanel->addKnob ("inGain", "Entrada");
@@ -521,14 +559,11 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     content.addAndMakeVisible (*spectrum);
     content.addAndMakeVisible (*meter);
 
-    int stage = 1;
-    for (auto* row : { &row1, &row2 })
-        for (auto& panel : *row)
-        {
-            panel->badge = String (stage++).paddedLeft ('0', 2);
-            content.addAndMakeVisible (*panel);
-            panel->refreshPower (true);
-        }
+    for (auto* panel : allPanels())
+    {
+        content.addAndMakeVisible (*panel);
+        panel->refreshPower (true);
+    }
 
     const auto& presets = proc.getPresets();
     for (int i = 0; i < (int) presets.size(); ++i)
@@ -575,9 +610,8 @@ void BassRackEditor::loadPreset (int index)
     proc.setCurrentProgram (index);
     presetBox.setSelectedId (index + 1, dontSendNotification);
     presetInfo.setText (proc.getPresets()[(size_t) index].description, dontSendNotification);
-    for (auto* row : { &row1, &row2 })
-        for (auto& panel : *row)
-            panel->refreshPower (true);
+    for (auto* panel : allPanels())
+        panel->refreshPower (true);
 }
 
 void BassRackEditor::timerCallback()
@@ -587,12 +621,13 @@ void BassRackEditor::timerCallback()
     eqModule->tick();
     reverbModule->tick();
     meter->repaint();
-    for (auto* row : { &row1, &row2 })
-        for (auto& panel : *row)
-        {
-            panel->refreshPower();
-            panel->repaintDisplay();
-        }
+    for (auto* panel : allPanels())
+    {
+        panel->refreshPower();
+        panel->repaintDisplay();
+    }
+    if (proc.orderVersion.load() != lastOrderVersion && draggingFx < 0)
+        layoutPanels (true); // el orden cambió (preset o estado guardado)
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
     {
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, dontSendNotification);
@@ -615,6 +650,14 @@ void BassRackEditor::paintContent (Graphics& g)
     g.setFont (ui::Fonts::make (12.0f, 1));
     g.drawText ("GENRERACK  /  BASS MUSIC  /  DROPS", 20, 56, 320, 16, Justification::centredLeft);
 
+    // Marca de dónde caerá el panel que se está arrastrando
+    if (draggingFx >= 0 && ! dropMarker.isEmpty())
+    {
+        g.setColour (kAcc[1].withAlpha (0.3f));
+        g.fillRoundedRectangle (dropMarker.toFloat().expanded (3.0f, 0.0f), 3.0f);
+        g.setColour (kAcc[1]);
+        g.fillRoundedRectangle (dropMarker.toFloat(), 2.0f);
+    }
 }
 
 void BassRackEditor::layoutContent()
@@ -639,23 +682,138 @@ void BassRackEditor::layoutContent()
     spectrum->setBounds (top);
 
     r.removeFromTop (12);
-    const int gap = 10;
-    const int rowH = (r.getHeight() - gap) / 2;
-    auto layoutRow = [gap] (Rectangle<int> area, std::vector<std::unique_ptr<ModulePanel>>& panels, std::vector<int> units)
+    rowsArea = r;
+    layoutPanels (false);
+}
+
+std::vector<ModulePanel*> BassRackEditor::allPanels() const
+{
+    std::vector<ModulePanel*> v { splitPanel.get(), lfoPanel.get() };
+    for (auto& p : fxPanels) v.push_back (p.get());
+    return v;
+}
+
+void BassRackEditor::updateBadges()
+{
+    splitPanel->badge = "01";
+    lfoPanel->badge = "02";
+    const auto order = proc.getOrder();
+    for (int slot = 0; slot < BassRackProcessor::fxCount; ++slot)
     {
-        int totalUnits = 0;
-        for (int u : units) totalUnits += u;
-        const float unitW = (float) (area.getWidth() - gap * (totalUnits - 1)) / (float) totalUnits;
-        for (size_t i = 0; i < panels.size(); ++i)
+        auto& panel = fxPanels[(size_t) order[(size_t) slot]];
+        panel->badge = String (slot + 3).paddedLeft ('0', 2);
+        panel->repaint();
+    }
+    splitPanel->repaint();
+    lfoPanel->repaint();
+}
+
+// Distribuye Split + LFO (fijos) y los 8 efectos en el orden actual, en dos filas
+void BassRackEditor::layoutPanels (bool animate)
+{
+    lastOrderVersion = proc.orderVersion.load();
+    const auto order = proc.getOrder();
+    std::vector<std::pair<ModulePanel*, int>> seq { { splitPanel.get(), 2 }, { lfoPanel.get(), 3 } };
+    for (int fx : order)
+        seq.push_back ({ fxPanels[(size_t) fx].get(), fxUnits[(size_t) fx] });
+
+    // Primera fila hasta ~12 unidades, el resto en la segunda
+    size_t split = 0;
+    int acc = 0;
+    while (split < seq.size() && acc + seq[split].second <= 12) acc += seq[split++].second;
+
+    const int gap = 10;
+    const int rowH = (rowsArea.getHeight() - gap) / 2;
+    auto placeRow = [&] (Rectangle<int> area, size_t from, size_t to)
+    {
+        int total = 0;
+        for (size_t i = from; i < to; ++i) total += seq[i].second;
+        const float unitW = (float) (area.getWidth() - gap * (int) (to - from - 1)) / (float) jmax (1, total);
+        for (size_t i = from; i < to; ++i)
         {
-            const int w = roundToInt (unitW * (float) units[i] + (float) (gap * (units[i] - 1)));
-            panels[i]->setBounds (area.removeFromLeft (i + 1 == panels.size() ? area.getWidth() : w));
+            const int w = i + 1 == to ? area.getWidth() : roundToInt (unitW * (float) seq[i].second);
+            const auto b = area.removeFromLeft (w);
             area.removeFromLeft (gap);
+            auto* p = seq[i].first;
+            if (animate && p->getBounds() != b)
+                Desktop::getInstance().getAnimator().animateComponent (p, b, 1.0f, 180, false, 1.0, 0.4);
+            else
+                p->setBounds (b);
         }
     };
-    layoutRow (r.removeFromTop (rowH), row1, { 1, 1, 1, 1, 1 });
-    r.removeFromTop (gap);
-    layoutRow (r, row2, { 3, 3, 3, 2, 2 });
+    auto rows = rowsArea;
+    placeRow (rows.removeFromTop (rowH), 0, split);
+    rows.removeFromTop (gap);
+    placeRow (rows, split, seq.size());
+    updateBadges();
+}
+
+// Arrastrar un panel desde su cabecera para cambiar el orden
+void BassRackEditor::handleDrag (int fx, const MouseEvent& e, int phase)
+{
+    auto* panel = fxPanels[(size_t) fx].get();
+    const auto pos = e.getEventRelativeTo (&content).getPosition();
+    if (phase == 0)
+    {
+        draggingFx = fx;
+        dragOffset = pos - panel->getPosition();
+        panel->toFront (false);
+        panel->setAlpha (0.85f);
+        return;
+    }
+    if (draggingFx != fx) return;
+
+    // Lista de los demás efectos en su orden, con sus posiciones actuales
+    const auto order = proc.getOrder();
+    std::vector<int> others;
+    for (int v : order) if (v != fx) others.push_back (v);
+
+    if (phase == 1)
+    {
+        panel->setTopLeftPosition (pos - dragOffset);
+        // Índice de inserción: cuántos paneles quedan "antes" del mouse en orden de lectura
+        int idx = 0;
+        Rectangle<int> marker;
+        for (size_t i = 0; i < others.size(); ++i)
+        {
+            const auto b = fxPanels[(size_t) others[i]]->getBounds();
+            const bool before = pos.y > b.getBottom() || (pos.y >= b.getY() && pos.x > b.getCentreX());
+            if (before)
+            {
+                idx = (int) i + 1;
+                marker = Rectangle<int> (b.getRight() + 3, b.getY(), 4, b.getHeight());
+            }
+        }
+        if (idx == 0)
+        {
+            const auto b = fxPanels[(size_t) others.front()]->getBounds();
+            marker = Rectangle<int> (b.getX() - 7, b.getY(), 4, b.getHeight());
+        }
+        if (idx != dropIndex || marker != dropMarker)
+        {
+            dropIndex = idx;
+            dropMarker = marker;
+            content.repaint();
+        }
+        return;
+    }
+
+    // Soltar: aplicar el nuevo orden
+    std::array<int, BassRackProcessor::fxCount> next {};
+    int k = 0;
+    const int at = jlimit (0, (int) others.size(), dropIndex < 0 ? (int) others.size() : dropIndex);
+    for (int i = 0; i <= (int) others.size(); ++i)
+    {
+        if (i == at) next[(size_t) k++] = fx;
+        if (i < (int) others.size()) next[(size_t) k++] = others[(size_t) i];
+    }
+    panel->setAlpha (1.0f);
+    draggingFx = -1;
+    dropIndex = -1;
+    dropMarker = {};
+    proc.setOrder (next);
+    layoutPanels (true);
+    content.repaint();
 }
 
 void BassRackEditor::resized()

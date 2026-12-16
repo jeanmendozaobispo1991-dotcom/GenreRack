@@ -47,6 +47,13 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // Orden de la cadena de efectos (reordenable arrastrando los paneles)
+    enum Fx { fxDrive = 0, fxFormant, fxOtt, fxDisperser, fxReverb, fxEq, fxClip, fxLimiter, fxCount };
+    void setOrder (const std::array<int, fxCount>& order);
+    std::array<int, fxCount> getOrder() const;
+    void resetOrder();
+    std::atomic<int> orderVersion { 0 };
+
     // Medidores para la interfaz
     std::atomic<float> outPeak { 0.0f }, limiterGr { 0.0f }, lfoDisplay { 1.0f };
     std::array<std::atomic<float>, 3> ottGr {};
@@ -102,6 +109,9 @@ private:
 
     std::vector<FactoryPreset> presets;
     int currentPreset = 0;
+    std::array<std::atomic<int>, fxCount> fxOrder {};
+    juce::String orderToString() const;
+    void setOrderFromString (const juce::String&);
 
     double sr = 44100.0;
     int maxBlock = 512, numCh = 2;
@@ -116,7 +126,7 @@ private:
     bassdsp::Disperser disperser;
     bassdsp::Clipper clipper;
     bassdsp::Limiter limiter;
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> subDelay { 8192 }, dryDelay { 8192 };
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryDelay { 8192 };
     eq8::Processor eqEight;
     rvb::Reverb reverb;
     rvb::Params readReverb() const;

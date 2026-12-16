@@ -8,7 +8,21 @@ Progressive House.
 > No copia ningún plugin comercial. Cada módulo implementa el **proceso** que se hace
 > con ese tipo de herramienta. Los nombres entre paréntesis solo indican en qué se inspira.
 
-## Cadena de señal
+## Orden de la cadena (arrastrar paneles)
+
+**Split** (sub mono / saturación del sub) y **LFO / Sidechain** van fijos al inicio. Los 8 efectos
+siguientes (**Drive, Formant, OTT, Dispersor, Reverb, EQ, Clipper, Limiter**) se pueden poner en
+cualquier orden: toma un panel desde su título (cursor de mano, agarradera de puntos) y suéltalo
+donde quieras. Una barra naranja marca dónde caerá. Los números de etapa se actualizan solos y el
+orden se guarda con el proyecto. Cargar un preset vuelve al orden por defecto.
+
+Con el orden libre, el Split ya no protege el sub automáticamente: para que un efecto no toque los
+graves, usa su **MB** con la banda de graves apagada. Los presets de fábrica ya vienen así.
+
+Ejemplo medido: con EQ +12 dB y luego Clipper, el pico queda en -0.30 dB; con Clipper y luego
+EQ +12 dB, el pico sube a +5.98 dB.
+
+## Cadena de señal (orden por defecto)
 
 ```
 Entrada ─► 1 SPLIT ─┬─ medios ─► 2 DRIVE ─► 3 FORMANT ─► 4 OTT ─► 5 DISPERSOR ─┐

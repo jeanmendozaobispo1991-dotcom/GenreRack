@@ -147,7 +147,30 @@ AudioProcessorValueTreeState::ParameterLayout BassRackProcessor::createLayout()
 }
 
 //==============================================================================
+static std::vector<FactoryPreset> makePresetList();
+
+// Con el orden libre, el Split ya no protege el sub de forma automática:
+// en los presets que lo usaban, Drive / Formant / OTT / Dispersor pasan a MB con los graves apagados.
 static std::vector<FactoryPreset> makePresets()
+{
+    auto list = makePresetList();
+    for (auto& pr : list)
+    {
+        auto get = [&pr] (const char* id, float def) { for (auto& [k, v] : pr.values) if (k == id) return v; return def; };
+        if (get ("splitOn", 0) < 0.5f) continue;
+        const float xf = get ("splitFreq", 120.0f);
+        for (auto* m : { "drv", "fmt", "ott", "dsp" })
+            if (get ((String (m) + "On").toRawUTF8(), 0) > 0.5f && get ((String (m) + "Mb").toRawUTF8(), 0) < 0.5f)
+            {
+                pr.values.push_back ({ String (m) + "Mb", 1.0f });
+                pr.values.push_back ({ String (m) + "B1", 0.0f });
+                pr.values.push_back ({ String (m) + "X1", xf });
+            }
+    }
+    return list;
+}
+
+static std::vector<FactoryPreset> makePresetList()
 {
     return {
         { "Init (todo apagado)", "Punto de partida neutro.", {} },
@@ -219,6 +242,7 @@ BassRackProcessor::BassRackProcessor()
 {
     for (auto& g : ottGr) g.store (0.0f);
     eqRefs = std::make_unique<eq8::ParamRefs> (apvts);
+    resetOrder();
     const char* prefixes[mbCount] { "drv", "fmt", "ott", "dsp", "clip", "rvb" };
     for (int i = 0; i < mbCount; ++i)
     {
@@ -279,8 +303,6 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         m.restDelay.prepare (m.latency);
     }
 
-    subDelay.prepare (spec);
-    subDelay.setDelay ((float) drive.latency());
     const int total = drive.latency() + eqEight.latency() + clipper.latency() + limiter.latency();
     dryDelay.prepare (spec);
     dryDelay.setDelay ((float) total);
@@ -427,76 +449,31 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             }
         }
 
-        // 2-5. Cadena de medios
-        dsp::AudioBlock<float> mid (midBuf.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
-        if (on ("drvOn"))
-            runMultiband (mbDrive, mid, [&] (dsp::AudioBlock<float>& b)
-            {
-                drive.process (b, true, (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f, p ("drvTone"), p ("drvMix") / 100.0f);
-            });
-        else
-            drive.process (mid, false, 0, 0, 0, 20000, 0); // apagado: solo retardo (latencia constante)
-
-        if (on ("fmtOn"))
-        {
-            const float base = p ("fmtVowel");
-            const float mod = on ("lfoOn") ? p ("lfoFormant") / 100.0f * 4.0f : 0.0f;
-            for (int i = 0; i < n; ++i)
-                vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
-            runMultiband (mbFormant, mid, [&] (dsp::AudioBlock<float>& b)
-            {
-                formant.process (b, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
-            });
-            vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
-        }
-
-        if (on ("ottOn"))
-        {
-            runMultiband (mbOtt, mid, [&] (dsp::AudioBlock<float>& b)
-            {
-                ott.process (b, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f, p ("ottOut"));
-            });
-            for (int b = 0; b < 3; ++b)
-                ottGr[(size_t) b].store (ott.getBandGainDb (b));
-        }
-        else
-            for (auto& g : ottGr) g.store (0.0f);
-
-        if (on ("dspOn"))
-            runMultiband (mbDisperser, mid, [&] (dsp::AudioBlock<float>& b)
-            {
-                disperser.process (b, (int) p ("dspAmount"), p ("dspFreq"), p ("dspPinch"));
-            });
-
-        // Sub: mono + saturacion suave + nivel, alineado con la latencia del drive
+        // Sub: mono + saturación suave + nivel
         const float subG = bassdsp::dbToGain (p ("subGain"));
         const float subSat = p ("subDrive") / 100.0f;
         const bool mono = on ("subMono");
         const float satG = 1.0f + subSat * 5.0f;
         const float satNorm = 1.0f / std::tanh (satG);
-        for (int i = 0; i < n; ++i)
-        {
-            float s0 = subBuf.getSample (0, i);
-            float s1 = nch > 1 ? subBuf.getSample (1, i) : s0;
-            if (mono && nch > 1) s0 = s1 = 0.5f * (s0 + s1);
-            if (subSat > 0.0f)
+        if (splitOn)
+            for (int i = 0; i < n; ++i)
             {
-                s0 = std::tanh (s0 * satG) * satNorm;
-                s1 = std::tanh (s1 * satG) * satNorm;
+                float s0 = subBuf.getSample (0, i);
+                float s1 = nch > 1 ? subBuf.getSample (1, i) : s0;
+                if (mono && nch > 1) s0 = s1 = 0.5f * (s0 + s1);
+                if (subSat > 0.0f)
+                {
+                    s0 = std::tanh (s0 * satG) * satNorm;
+                    s1 = std::tanh (s1 * satG) * satNorm;
+                }
+                subBuf.setSample (0, i, s0 * subG);
+                if (nch > 1) subBuf.setSample (1, i, s1 * subG);
             }
-            subDelay.pushSample (0, s0 * subG);
-            subBuf.setSample (0, i, subDelay.popSample (0));
-            if (nch > 1)
-            {
-                subDelay.pushSample (1, s1 * subG);
-                subBuf.setSample (1, i, subDelay.popSample (1));
-            }
-        }
 
-        // 6. Suma con LFO / duck por destino
+        // LFO / sidechain al juntar sub + mids (puede afectar todo, solo sub o solo mids)
         const bool lfoOn = on ("lfoOn");
         const float depth = p ("lfoDepth") / 100.0f;
-        const int target = (int) p ("lfoTarget");
+        const int target = splitOn ? (int) p ("lfoTarget") : 0;
         for (int i = 0; i < n; ++i)
         {
             const float g = lfoOn ? 1.0f - depth * (1.0f - lfoVal[(size_t) i]) : 1.0f;
@@ -508,33 +485,95 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         dsp::AudioBlock<float> outBlock (chunk.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
 
-        // Reverb (antes del EQ, para poder darle forma a la cola)
-        if (on ("rvbOn"))
+        // Cadena de 8 efectos en el orden que elija el usuario
+        for (int slot = 0; slot < fxCount; ++slot)
         {
-            const auto rp = readReverb();
-            runMultiband (mbReverb, outBlock, [&] (dsp::AudioBlock<float>& b) { reverb.process (b, rp); });
-        }
-
-        // 7. EQ de 8 bandas (siempre en la ruta: latencia constante)
-        eqEight.process (outBlock, eqRefs->read(), eqAudition.load());
-        {
-            int s1, b1, s2, b2;
-            eqScopeFifo.prepareToWrite (n, s1, b1, s2, b2);
-            auto monoAt = [&] (int i) { return nch > 1 ? 0.5f * (chunk.getSample (0, i) + chunk.getSample (1, i)) : chunk.getSample (0, i); };
-            for (int i = 0; i < b1; ++i) eqScopeData[(size_t) (s1 + i)] = monoAt (i);
-            for (int i = 0; i < b2; ++i) eqScopeData[(size_t) (s2 + i)] = monoAt (b1 + i);
-            eqScopeFifo.finishedWrite (b1 + b2);
-        }
-
-        // 8. Clipper  9. Limiter (siempre en la ruta para latencia constante)
-        if (on ("clipOn"))
-            runMultiband (mbClip, outBlock, [&] (dsp::AudioBlock<float>& b)
+            switch (fxOrder[(size_t) slot].load())
             {
-                clipper.process (b, true, p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
-            });
-        else
-            clipper.process (outBlock, false, 0, 0, 0);
-        limiter.process (outBlock, on ("limOn"), p ("limDrive"), p ("limRelease"), p ("limCeiling"));
+                case fxDrive:
+                    if (on ("drvOn"))
+                        runMultiband (mbDrive, outBlock, [&] (dsp::AudioBlock<float>& b)
+                        {
+                            drive.process (b, true, (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f, p ("drvTone"), p ("drvMix") / 100.0f);
+                        });
+                    else
+                        drive.process (outBlock, false, 0, 0, 0, 20000, 0); // apagado: solo retardo (latencia constante)
+                    break;
+
+                case fxFormant:
+                    if (on ("fmtOn"))
+                    {
+                        const float base = p ("fmtVowel");
+                        const float mod = lfoOn ? p ("lfoFormant") / 100.0f * 4.0f : 0.0f;
+                        for (int i = 0; i < n; ++i)
+                            vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
+                        runMultiband (mbFormant, outBlock, [&] (dsp::AudioBlock<float>& b)
+                        {
+                            formant.process (b, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
+                        });
+                        vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
+                    }
+                    break;
+
+                case fxOtt:
+                    if (on ("ottOn"))
+                    {
+                        runMultiband (mbOtt, outBlock, [&] (dsp::AudioBlock<float>& b)
+                        {
+                            ott.process (b, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f, p ("ottOut"));
+                        });
+                        for (int b = 0; b < 3; ++b)
+                            ottGr[(size_t) b].store (ott.getBandGainDb (b));
+                    }
+                    else
+                        for (auto& g : ottGr) g.store (0.0f);
+                    break;
+
+                case fxDisperser:
+                    if (on ("dspOn"))
+                        runMultiband (mbDisperser, outBlock, [&] (dsp::AudioBlock<float>& b)
+                        {
+                            disperser.process (b, (int) p ("dspAmount"), p ("dspFreq"), p ("dspPinch"));
+                        });
+                    break;
+
+                case fxReverb:
+                    if (on ("rvbOn"))
+                    {
+                        const auto rp = readReverb();
+                        runMultiband (mbReverb, outBlock, [&] (dsp::AudioBlock<float>& b) { reverb.process (b, rp); });
+                    }
+                    break;
+
+                case fxEq:
+                {
+                    eqEight.process (outBlock, eqRefs->read(), eqAudition.load()); // siempre en la ruta: latencia constante
+                    int s1, b1, s2, b2;
+                    eqScopeFifo.prepareToWrite (n, s1, b1, s2, b2);
+                    auto monoAt = [&] (int i) { return nch > 1 ? 0.5f * (chunk.getSample (0, i) + chunk.getSample (1, i)) : chunk.getSample (0, i); };
+                    for (int i = 0; i < b1; ++i) eqScopeData[(size_t) (s1 + i)] = monoAt (i);
+                    for (int i = 0; i < b2; ++i) eqScopeData[(size_t) (s2 + i)] = monoAt (b1 + i);
+                    eqScopeFifo.finishedWrite (b1 + b2);
+                    break;
+                }
+
+                case fxClip:
+                    if (on ("clipOn"))
+                        runMultiband (mbClip, outBlock, [&] (dsp::AudioBlock<float>& b)
+                        {
+                            clipper.process (b, true, p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
+                        });
+                    else
+                        clipper.process (outBlock, false, 0, 0, 0);
+                    break;
+
+                case fxLimiter:
+                    limiter.process (outBlock, on ("limOn"), p ("limDrive"), p ("limRelease"), p ("limCeiling"));
+                    break;
+
+                default: break;
+            }
+        }
 
         // Salida + mezcla global con la señal seca alineada
         for (int i = 0; i < n; ++i)
@@ -573,6 +612,51 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     limiterGr.store (bassdsp::gainToDb (limiter.takeMinGain()));
 }
 
+void BassRackProcessor::resetOrder()
+{
+    for (int i = 0; i < fxCount; ++i)
+        fxOrder[(size_t) i].store (i);
+    orderVersion.fetch_add (1);
+}
+
+void BassRackProcessor::setOrder (const std::array<int, fxCount>& o)
+{
+    // Solo se acepta un orden válido (cada efecto una vez)
+    std::array<bool, fxCount> seen {};
+    for (int v : o)
+    {
+        if (v < 0 || v >= fxCount || seen[(size_t) v]) return;
+        seen[(size_t) v] = true;
+    }
+    for (int i = 0; i < fxCount; ++i)
+        fxOrder[(size_t) i].store (o[(size_t) i]);
+    orderVersion.fetch_add (1);
+}
+
+std::array<int, BassRackProcessor::fxCount> BassRackProcessor::getOrder() const
+{
+    std::array<int, fxCount> o {};
+    for (int i = 0; i < fxCount; ++i)
+        o[(size_t) i] = fxOrder[(size_t) i].load();
+    return o;
+}
+
+String BassRackProcessor::orderToString() const
+{
+    StringArray a;
+    for (int v : getOrder()) a.add (String (v));
+    return a.joinIntoString (",");
+}
+
+void BassRackProcessor::setOrderFromString (const String& s)
+{
+    auto parts = StringArray::fromTokens (s, ",", "");
+    if (parts.size() != fxCount) { resetOrder(); return; }
+    std::array<int, fxCount> o {};
+    for (int i = 0; i < fxCount; ++i) o[(size_t) i] = parts[i].getIntValue();
+    setOrder (o);
+}
+
 rvb::Params BassRackProcessor::readReverb() const
 {
     rvb::Params r;
@@ -595,6 +679,7 @@ void BassRackProcessor::setCurrentProgram (int index)
     if (index < 0 || index >= (int) presets.size())
         return;
     currentPreset = index;
+    resetOrder();
     for (auto* prm : getParameters())
         if (auto* r = dynamic_cast<RangedAudioParameter*> (prm))
             r->setValueNotifyingHost (r->getDefaultValue());
@@ -613,6 +698,7 @@ void BassRackProcessor::getStateInformation (MemoryBlock& destData)
     auto state = apvts.copyState();
     state.setProperty ("preset", currentPreset, nullptr);
     state.setProperty ("uiScale", (double) uiScale.load(), nullptr);
+    state.setProperty ("order", orderToString(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -625,6 +711,7 @@ void BassRackProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto vt = ValueTree::fromXml (*xml);
             currentPreset = (int) vt.getProperty ("preset", 0);
             uiScale.store ((float) (double) vt.getProperty ("uiScale", 0.0));
+            setOrderFromString (vt.getProperty ("order", "").toString());
             apvts.replaceState (vt);
         }
 }
