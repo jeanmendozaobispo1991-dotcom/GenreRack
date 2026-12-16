@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "EqEightUi.h"
+#include "ReverbUi.h"
 
 class RackLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -42,6 +43,7 @@ public:
     void resized() override;
 
     juce::String badge; // número de etapa en la cadena
+    int choiceColumns = 0; // 0 = igual que las perillas
 
 private:
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -110,6 +112,7 @@ private:
     std::unique_ptr<ui::SpectrumDisplay> spectrum;
     std::unique_ptr<ui::OutputMeter> meter;
     std::unique_ptr<ui::EqModule> eqModule;
+    std::unique_ptr<ui::ReverbModule> reverbModule;
     std::unique_ptr<ModulePanel> globalPanel;
     std::vector<std::unique_ptr<ModulePanel>> row1, row2;
 

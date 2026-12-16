@@ -289,7 +289,7 @@ public:
         juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
         for (auto* f : { &x1, &x2, &ap })
             f->prepare (spec);
-        x1.setCutoffFrequency (88.0f);
+        x1.setCutoffFrequency (88.3f);
         x2.setCutoffFrequency (2500.0f);
         ap.setType (juce::dsp::LinkwitzRileyFilterType::allpass);
         ap.setCutoffFrequency (2500.0f);
@@ -300,24 +300,39 @@ public:
     {
         x1.reset(); x2.reset(); ap.reset();
         env.fill (0);
+        envB.fill (0);
         grDb.fill (0);
     }
 
     float getBandGainDb (int b) const { return grDb[(size_t) b]; }
 
+    // Valores del preset "OTT" de Multiband Dynamics (Ableton Live):
+    //  cruces 88.3 Hz / 2.5 kHz, +5.2 dB de entrada por banda, Above 66.7:1 (graves, medios) e inf:1 (agudos),
+    //  Below 4:1 hacia arriba, salida +10.3 / +5.7 / +10.3 dB, detección RMS.
+    //  Umbrales: valores difundidos por la comunidad (no figuran en el manual).
     void process (juce::dsp::AudioBlock<float>& block, float depth, float timePct, float up, float down, float outDb)
     {
-        static const float att[3] = { 0.0478f, 0.0224f, 0.0135f };
-        static const float rel[3] = { 0.282f, 0.282f, 0.132f };
-        constexpr float downThr = -14.0f, downRatio = 20.0f;
-        constexpr float upThr = -38.0f, upRatio = 4.2f, maxBoost = 28.0f;
+        static const float att[3]   = { 0.0478f, 0.0224f, 0.0135f };
+        static const float rel[3]   = { 0.282f, 0.282f, 0.132f };
+        static const float aboveT[3] = { -33.8f, -30.2f, -35.5f };
+        static const float aboveR[3] = { 66.7f, 66.7f, 1.0e6f };
+        static const float belowT[3] = { -40.8f, -41.8f, -40.8f };
+        constexpr float belowR = 4.0f, maxBoost = 36.0f;
+        static const float outBand[3] = { 10.3f, 5.7f, 10.3f };
+        const float inG = dbToGain (5.2f);
 
         const float tScale = juce::jmax (0.05f, timePct / 100.0f);
-        std::array<float, 3> aC {}, rC {};
+        // Above (hacia abajo): tiempos del preset. Below (hacia arriba): detector propio y más rápido,
+        // para que la subida de las colas y detalles se note en cada nota (como en Ableton, que separa
+        // los tiempos de Above y Below).
+        std::array<float, 3> aC {}, rC {}, aB {}, rB {}, bandOut {};
         for (int b = 0; b < 3; ++b)
         {
             aC[(size_t) b] = 1.0f - std::exp (-1.0f / (att[b] * tScale * sr));
             rC[(size_t) b] = 1.0f - std::exp (-1.0f / (rel[b] * tScale * sr));
+            aB[(size_t) b] = 1.0f - std::exp (-1.0f / (0.002f * tScale * sr));          // sube rápido con el golpe
+            rB[(size_t) b] = 1.0f - std::exp (-1.0f / (rel[b] * 0.12f * tScale * sr));  // baja rápido en la cola
+            bandOut[(size_t) b] = dbToGain (outBand[b]);
         }
         const float outG = dbToGain (outDb);
         const int n = (int) block.getNumSamples();
@@ -327,7 +342,7 @@ public:
 
         for (int i = 0; i < n; ++i)
         {
-            std::array<float, 3> peak {};
+            std::array<float, 3> pow2 {};
             for (int ch = 0; ch < nch; ++ch)
             {
                 const float x = block.getSample (ch, i);
@@ -337,26 +352,32 @@ public:
                 x2.processSample (ch, rest, mid, hi);
                 bands[ch][0] = lo; bands[ch][1] = mid; bands[ch][2] = hi;
                 for (int b = 0; b < 3; ++b)
-                    peak[(size_t) b] = juce::jmax (peak[(size_t) b], std::abs (bands[ch][b]));
+                {
+                    const float v = bands[ch][b] * inG;
+                    pow2[(size_t) b] += v * v / (float) nch; // RMS (estéreo enlazado)
+                }
             }
 
             std::array<float, 3> g {};
             for (int b = 0; b < 3; ++b)
             {
                 auto& e = env[(size_t) b];
-                const float p = peak[(size_t) b];
+                auto& eb = envB[(size_t) b];
+                const float p = pow2[(size_t) b];
                 e += (p > e ? aC[(size_t) b] : rC[(size_t) b]) * (p - e);
-                const float lvl = gainToDb (e);
-                float gdB = 0;
-                if (lvl > downThr)
-                    gdB = -(lvl - downThr) * (1.0f - 1.0f / downRatio) * down;
-                else if (lvl < upThr)
+                eb += (p > eb ? aB[(size_t) b] : rB[(size_t) b]) * (p - eb);
+                const float lvl = 10.0f * std::log10 (std::max (e, 1.0e-20f));
+                const float lvlB = 10.0f * std::log10 (std::max (eb, 1.0e-20f));
+                float gdB = 0.0f;
+                if (lvl > aboveT[b])
+                    gdB -= (lvl - aboveT[b]) * (1.0f - 1.0f / aboveR[b]) * down;     // compresión hacia abajo
+                if (lvlB < belowT[b])
                 {
-                    float boost = juce::jmin ((upThr - lvl) * (1.0f - 1.0f / upRatio), maxBoost) * up;
-                    boost *= juce::jlimit (0.0f, 1.0f, (lvl + 90.0f) / 20.0f); // no subir el ruido de fondo
-                    gdB = boost;
+                    float boost = juce::jmin ((belowT[b] - lvlB) * (1.0f - 1.0f / belowR), maxBoost) * up; // hacia arriba
+                    boost *= juce::jlimit (0.0f, 1.0f, (lvlB + 110.0f) / 20.0f);      // no subir el silencio digital
+                    gdB += boost;
                 }
-                g[(size_t) b] = dbToGain (gdB);
+                g[(size_t) b] = inG * dbToGain (gdB) * bandOut[(size_t) b];
                 lastGr[(size_t) b] = gdB;
             }
 
@@ -373,7 +394,7 @@ public:
 private:
     float sr = 44100.0f;
     juce::dsp::LinkwitzRileyFilter<float> x1, x2, ap;
-    std::array<float, 3> env {}, grDb {};
+    std::array<float, 3> env {}, envB {}, grDb {};
 };
 
 //==============================================================================

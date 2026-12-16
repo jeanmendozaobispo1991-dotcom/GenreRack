@@ -2,6 +2,7 @@
 
 #include "BassDsp.h"
 #include "EqEight.h"
+#include "Reverb.h"
 #include <atomic>
 
 struct FactoryPreset
@@ -30,7 +31,7 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return 20.0; } // cola de la reverb
 
     int getNumPrograms() override { return (int) presets.size(); }
     int getCurrentProgram() override { return currentPreset; }
@@ -69,7 +70,7 @@ private:
     void computeLfo (int numSamples, const juce::AudioBuffer<float>* sidechain);
 
     // Multibanda por módulo (Drive, Formant, OTT, Dispersor, Clipper)
-    enum MbModule { mbDrive = 0, mbFormant, mbOtt, mbDisperser, mbClip, mbCount };
+    enum MbModule { mbDrive = 0, mbFormant, mbOtt, mbDisperser, mbClip, mbReverb, mbCount };
     struct Multiband
     {
         std::atomic<float>* mb = nullptr, * x1 = nullptr, * x2 = nullptr;
@@ -117,6 +118,8 @@ private:
     bassdsp::Limiter limiter;
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> subDelay { 8192 }, dryDelay { 8192 };
     eq8::Processor eqEight;
+    rvb::Reverb reverb;
+    rvb::Params readReverb() const;
     std::unique_ptr<eq8::ParamRefs> eqRefs;
 
     double lfoPhase = 0.0;

@@ -144,16 +144,16 @@ void RackLookAndFeel::drawToggleButton (Graphics& g, ToggleButton& b, bool hi, b
     {
         // Interruptor tipo "pill"
         auto r = b.getLocalBounds().toFloat();
-        auto pill = r.removeFromLeft (34.0f).withSizeKeepingCentre (30.0f, 16.0f);
+        auto pill = r.removeFromLeft (28.0f).withSizeKeepingCentre (26.0f, 14.0f);
         const bool on = b.getToggleState();
         g.setColour (on ? accent : col::track);
-        g.fillRoundedRectangle (pill, 8.0f);
+        g.fillRoundedRectangle (pill, 7.0f);
         g.setColour (on ? col::bg : col::muted);
-        const float kx = on ? pill.getRight() - 14.0f : pill.getX() + 2.0f;
-        g.fillEllipse (kx, pill.getY() + 2.0f, 12.0f, 12.0f);
+        const float kx = on ? pill.getRight() - 12.0f : pill.getX() + 2.0f;
+        g.fillEllipse (kx, pill.getY() + 2.0f, 10.0f, 10.0f);
         g.setColour (col::text.withAlpha (hi ? 1.0f : 0.85f));
-        g.setFont (ui::Fonts::make (13.0f, 1));
-        g.drawText (b.getButtonText(), r.withTrimmedLeft (6.0f), Justification::centredLeft);
+        g.setFont (ui::Fonts::make (12.5f, 1));
+        g.drawText (b.getButtonText(), r.withTrimmedLeft (4.0f), Justification::centredLeft);
         return;
     }
     auto r = b.getLocalBounds().toFloat().reduced (3.0f);
@@ -357,6 +357,11 @@ void ModulePanel::resized()
 
     if (mbParam != nullptr)
         mbButton.setBounds (getWidth() - 74, 11, 34, 17);
+    if (display == nullptr && bandBar != nullptr && lastMb)
+    {
+        bandBar->setBounds (r.removeFromTop (30));
+        r.removeFromTop (6);
+    }
     if (display != nullptr)
     {
         if (bandBar != nullptr && lastMb)
@@ -370,7 +375,7 @@ void ModulePanel::resized()
         r.removeFromTop (6);
     }
 
-    const int choiceCols = jmax (1, jmin (cols, (int) choices.size()));
+    const int choiceCols = jmax (1, jmin (choiceColumns > 0 ? choiceColumns : cols, (int) choices.size()));
     const int cw = r.getWidth() / choiceCols;
     for (size_t i = 0; i < choices.size(); i += (size_t) choiceCols)
     {
@@ -461,6 +466,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
 
     auto lfo = make ("LFO / SIDECHAIN", "Volumen ritmico y ducking (LFO Tool, kick por sidechain)", "lfoOn", kAcc[5], 5);
     lfo->setDisplay (std::make_unique<ui::LfoDisplay> (proc, kAcc[5]));
+    lfo->choiceColumns = 2; // panel más angosto: menús en 2 filas para que se lean completos
     lfo->addChoice ("lfoSource", "Fuente");
     lfo->addChoice ("lfoRate", "Ritmo");
     lfo->addChoice ("lfoShape", "Forma");
@@ -474,6 +480,11 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     auto eq = make ("EQ 8 BANDAS", "Funciones del EQ Eight de Ableton", "eqOn", kAcc[6], 1);
     eqModule = std::make_unique<ui::EqModule> (proc, kAcc[6]);
     eq->addExtra (*eqModule, -1);
+
+    auto rev = make ("REVERB", "Funciones del Reverb de Ableton", "rvbOn", Colour (0xff67e8f9), 1);
+    rev->enableMultiband ("rvb");
+    reverbModule = std::make_unique<ui::ReverbModule> (proc, Colour (0xff67e8f9), proc.apvts.getRawParameterValue ("rvbMb"));
+    rev->addExtra (*reverbModule, -1);
 
     auto clip = make ("CLIPPER", "Recorte x4 (StandardCLIP, KClip)", "clipOn", kAcc[7], 3);
     clip->setDisplay (std::make_unique<ui::ClipDisplay> (proc, kAcc[7]));
@@ -494,6 +505,7 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     row1.push_back (std::move (ott));
     row1.push_back (std::move (dsp));
     row2.push_back (std::move (lfo));
+    row2.push_back (std::move (rev));
     row2.push_back (std::move (eq));
     row2.push_back (std::move (clip));
     row2.push_back (std::move (lim));
@@ -573,6 +585,7 @@ void BassRackEditor::timerCallback()
     spectrum->pull();
     spectrum->repaint();
     eqModule->tick();
+    reverbModule->tick();
     meter->repaint();
     for (auto* row : { &row1, &row2 })
         for (auto& panel : *row)
@@ -642,7 +655,7 @@ void BassRackEditor::layoutContent()
     };
     layoutRow (r.removeFromTop (rowH), row1, { 1, 1, 1, 1, 1 });
     r.removeFromTop (gap);
-    layoutRow (r, row2, { 3, 3, 2, 2 });
+    layoutRow (r, row2, { 3, 3, 3, 2, 2 });
 }
 
 void BassRackEditor::resized()

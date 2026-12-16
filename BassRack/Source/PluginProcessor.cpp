@@ -91,9 +91,36 @@ AudioProcessorValueTreeState::ParameterLayout BassRackProcessor::createLayout()
     l.add (fp ("lfoFormant", "LFO a vocal", 0, 100, 0, " %", 0));
     l.add (fp ("duckSens", "SC umbral", -60, 0, -24, " dB"));
     l.add (fp ("duckRelease", "SC release", 10, 600, 120, " ms", 0, 120));
+    // Reverb (funciones del Reverb de Ableton)
+    l.add (bp ("rvbOn", "Reverb activa", false));
+    l.add (fp ("rvbDecay", "Decay", 0.2f, 20.0f, 2.2f, " s", 2, 2.0f));
+    l.add (fp ("rvbSize", "Size", 0, 100, 55, " %", 0));
+    l.add (fp ("rvbPredelay", "Predelay", 0, 250, 12, " ms", 1, 30));
+    l.add (fp ("rvbMix", "Reverb Dry/Wet", 0, 100, 25, " %", 0));
+    l.add (fp ("rvbWidth", "Stereo", 0, 120, 100, " deg", 0));
+    l.add (fp ("rvbLoCut", "Reverb Lo Cut", 20, 2000, 150, " Hz", 0, 200));
+    l.add (fp ("rvbHiCut", "Reverb Hi Cut", 1000, 20000, 9000, " Hz", 0, 5000));
+    l.add (fp ("rvbHsFreq", "Hi shelf freq", 1000, 16000, 4500, " Hz", 0, 4000));
+    l.add (fp ("rvbHsGain", "Hi shelf", -6, 0, -1.5f, " dB"));
+    l.add (fp ("rvbLsFreq", "Lo shelf freq", 50, 1000, 250, " Hz", 0, 250));
+    l.add (fp ("rvbLsGain", "Lo shelf", -6, 0, -0.5f, " dB"));
+    l.add (fp ("rvbReflect", "Reflect", -30, 6, 0, " dB"));
+    l.add (fp ("rvbDiffuse", "Diffuse", -30, 6, 0, " dB"));
+    l.add (fp ("rvbShape", "Shape", 0, 100, 50, " %", 0));
+    l.add (fp ("rvbSpin", "Spin", 0, 100, 30, " %", 0));
+    l.add (fp ("rvbSpinRate", "Spin rate", 0.05f, 5.0f, 0.4f, " Hz", 2, 0.6f));
+    l.add (fp ("rvbDiff", "Diffusion", 0, 100, 70, " %", 0));
+    l.add (fp ("rvbScale", "Scale", 0, 100, 50, " %", 0));
+    l.add (fp ("rvbChorus", "Chorus", 0, 100, 20, " %", 0));
+    l.add (fp ("rvbChorusRate", "Chorus rate", 0.05f, 5.0f, 0.6f, " Hz", 2, 0.6f));
+    l.add (cp ("rvbDensity", "Density", StringArray { "Baja (4)", "Media (8)", "Alta (16)" }, 2));
+    l.add (bp ("rvbFreeze", "Freeze", false));
+    l.add (bp ("rvbFlat", "Flat", false));
+    l.add (bp ("rvbCut", "Cut", false));
+
     // Multibanda por módulo: botón MB, dos cruces móviles y graves / medios / altos encendidos por defecto
     for (auto [pre, name] : { std::pair<const char*, const char*> { "drv", "Drive" }, { "fmt", "Formant" }, { "ott", "OTT" },
-                              { "dsp", "Dispersor" }, { "clip", "Clipper" } })
+                              { "dsp", "Dispersor" }, { "clip", "Clipper" }, { "rvb", "Reverb" } })
     {
         const String pr (pre), nm (name);
         l.add (bp (pr + "Mb", nm + " multibanda", false));
@@ -169,6 +196,11 @@ static std::vector<FactoryPreset> makePresets()
             { "ottOn", 1 }, { "ottDepth", 55 }, { "ottMb", 1 }, { "ottB1", 0 }, { "ottX1", 180 },
             { "dspOn", 1 }, { "dspAmount", 16 }, { "dspFreq", 120 }, { "dspMb", 1 }, { "dspB2", 0 }, { "dspB3", 0 }, { "dspX1", 180 },
             { "clipOn", 1 }, { "clipDrive", 3 }, { "limOn", 1 } } },
+        { "Espacio sin ensuciar el sub",
+          "Reverb solo en medios y altos (MB con graves apagados): espacio y brillo sin barro en el sub.",
+          { { "drvOn", 1 }, { "drvType", 0 }, { "drvAmount", 14 }, { "ottOn", 1 }, { "ottDepth", 35 },
+            { "rvbOn", 1 }, { "rvbDecay", 2.8f }, { "rvbSize", 70 }, { "rvbPredelay", 20 }, { "rvbMix", 28 },
+            { "rvbMb", 1 }, { "rvbB1", 0 }, { "rvbX1", 220 }, { "clipOn", 1 }, { "clipDrive", 2 } } },
         { "Sub limpio + mids sucios",
           "La regla de oro: sub mono con saturacion suave y toda la agresividad en los medios.",
           { { "splitOn", 1 }, { "splitFreq", 100 }, { "subMono", 1 }, { "subDrive", 15 }, { "drvOn", 1 },
@@ -187,7 +219,7 @@ BassRackProcessor::BassRackProcessor()
 {
     for (auto& g : ottGr) g.store (0.0f);
     eqRefs = std::make_unique<eq8::ParamRefs> (apvts);
-    const char* prefixes[mbCount] { "drv", "fmt", "ott", "dsp", "clip" };
+    const char* prefixes[mbCount] { "drv", "fmt", "ott", "dsp", "clip", "rvb" };
     for (int i = 0; i < mbCount; ++i)
     {
         const String pr (prefixes[i]);
@@ -237,6 +269,7 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     disperser.prepare (sampleRate);
     clipper.prepare (maxBlock, 2);
     eqEight.prepare (sampleRate, maxBlock);
+    reverb.prepare (sampleRate);
     limiter.prepare (sampleRate, 2);
     for (int i = 0; i < mbCount; ++i)
     {
@@ -475,6 +508,13 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         dsp::AudioBlock<float> outBlock (chunk.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
 
+        // Reverb (antes del EQ, para poder darle forma a la cola)
+        if (on ("rvbOn"))
+        {
+            const auto rp = readReverb();
+            runMultiband (mbReverb, outBlock, [&] (dsp::AudioBlock<float>& b) { reverb.process (b, rp); });
+        }
+
         // 7. EQ de 8 bandas (siempre en la ruta: latencia constante)
         eqEight.process (outBlock, eqRefs->read(), eqAudition.load());
         {
@@ -531,6 +571,22 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
     outPeak.store (jmax (blockPeak, outPeak.load() * 0.92f));
     limiterGr.store (bassdsp::gainToDb (limiter.takeMinGain()));
+}
+
+rvb::Params BassRackProcessor::readReverb() const
+{
+    rvb::Params r;
+    r.freeze = on ("rvbFreeze"); r.flat = on ("rvbFlat"); r.cut = on ("rvbCut");
+    r.density = (int) p ("rvbDensity");
+    r.decay = p ("rvbDecay"); r.size = p ("rvbSize") / 100.0f; r.predelayMs = p ("rvbPredelay");
+    r.mix = p ("rvbMix") / 100.0f; r.widthDeg = p ("rvbWidth");
+    r.loCut = p ("rvbLoCut"); r.hiCut = p ("rvbHiCut");
+    r.hsFreq = p ("rvbHsFreq"); r.hsGainDb = p ("rvbHsGain"); r.lsFreq = p ("rvbLsFreq"); r.lsGainDb = p ("rvbLsGain");
+    r.reflectDb = p ("rvbReflect"); r.diffuseDb = p ("rvbDiffuse"); r.shape = p ("rvbShape") / 100.0f;
+    r.spin = p ("rvbSpin") / 100.0f; r.spinRate = p ("rvbSpinRate");
+    r.diffusion = p ("rvbDiff") / 100.0f; r.scale = p ("rvbScale") / 100.0f;
+    r.chorus = p ("rvbChorus") / 100.0f; r.chorusRate = p ("rvbChorusRate");
+    return r;
 }
 
 //==============================================================================

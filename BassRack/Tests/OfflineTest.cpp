@@ -48,6 +48,151 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc > 1 && String (argv[1]) == "--reverb")
+    {
+        const double fs = 48000.0;
+        auto setP = [&proc] (const char* pid, float v) { auto* p = proc.apvts.getParameter (pid); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        auto run = [&] (std::function<void()> setup, int seconds, std::function<float (int)> input) -> std::vector<float>
+        {
+            proc.setCurrentProgram (0);
+            setP ("rvbOn", 1); setP ("rvbMix", 100); setP ("rvbLoCut", 20); setP ("rvbHiCut", 20000);
+            setup();
+            proc.prepareToPlay (fs, 512);
+            AudioBuffer<float> b (4, 512);
+            MidiBuffer m;
+            std::vector<float> out;
+            for (int start = 0; start < (int) fs * seconds; start += 512)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float x = input (start + i);
+                    for (int ch = 0; ch < 4; ++ch) b.setSample (ch, i, ch < 2 ? x : 0.0f);
+                }
+                proc.processBlock (b, m);
+                for (int i = 0; i < 512; ++i) out.push_back (0.5f * (b.getSample (0, i) + b.getSample (1, i)));
+            }
+            return out;
+        };
+        auto t60 = [&] (const std::vector<float>& y) -> double
+        {
+            std::vector<double> edc (y.size());
+            double acc = 0;
+            for (size_t i = y.size(); i-- > 0;) { acc += (double) y[i] * y[i]; edc[i] = acc; }
+            const double e0 = edc[0];
+            int i5 = -1, i35 = -1;
+            for (size_t i = 0; i < edc.size(); ++i)
+            {
+                const double db = 10 * std::log10 (edc[i] / e0 + 1e-30);
+                if (i5 < 0 && db <= -5) i5 = (int) i;
+                if (i35 < 0 && db <= -35) { i35 = (int) i; break; }
+            }
+            if (i5 < 0 || i35 < 0) return -1;
+            return 60.0 / (30.0 / ((i35 - i5) / fs));
+        };
+        bool ok = true;
+        std::printf ("Decay (RT60) medido con un impulso:\n");
+        for (int dens = 0; dens < 3; ++dens)
+            for (float d : { 1.0f, 2.5f, 6.0f })
+            {
+                auto y = run ([&] { setP ("rvbDecay", d); setP ("rvbDensity", (float) dens); setP ("rvbHsGain", 0); setP ("rvbLsGain", 0); },
+                              (int) std::ceil (d * 1.6f) + 1, [] (int i) { return i == 0 ? 0.5f : 0.0f; });
+                const double t = t60 (y);
+                const bool good = t > d * 0.8 && t < d * 1.2;
+                ok &= good;
+                std::printf ("  Density %d  Decay %4.1f s -> medido %5.2f s  %s\n", dens, d, t, good ? "OK" : "FALLO");
+            }
+        // Freeze: la cola no debe caer
+        {
+            auto y = run ([&] { setP ("rvbDecay", 2.0f); setP ("rvbFreeze", 1); setP ("rvbCut", 1); },
+                          4, [fs] (int i) { return i < (int) (fs * 0.5) ? 0.2f * std::sin ((float) i * 0.05f) : 0.0f; });
+            auto rmsAt = [&] (double t0) { double a = 0; for (int i = 0; i < 4800; ++i) { const float v = y[(size_t) (t0 * fs) + (size_t) i]; a += v * v; } return 10 * std::log10 (a / 4800 + 1e-30); };
+            const double drop = rmsAt (1.0) - rmsAt (3.5);
+            const bool good = std::abs (drop) < 3.0;
+            ok &= good;
+            std::printf ("  Freeze + Cut: caida entre 1 s y 3.5 s = %.2f dB  %s\n", drop, good ? "OK" : "FALLO");
+        }
+        // Estabilidad con ruido fuerte y decay largo
+        {
+            Random r (3);
+            float peak = 0; bool nan = false;
+            auto y = run ([&] { setP ("rvbDecay", 20); setP ("rvbSize", 100); setP ("rvbChorus", 100); setP ("rvbSpin", 100); }, 6,
+                          [&r] (int) { return r.nextFloat() * 1.6f - 0.8f; });
+            for (float v : y) { if (! std::isfinite (v)) nan = true; peak = jmax (peak, std::abs (v)); }
+            const bool good = ! nan && peak < 8.0f;
+            ok &= good;
+            std::printf ("  Ruido fuerte, Decay 20 s, Size 100%%: pico %.2f, %s  %s\n", peak, nan ? "NaN" : "sin NaN", good ? "OK" : "FALLO");
+        }
+        // CPU
+        {
+            const auto t0 = Time::getMillisecondCounterHiRes();
+            run ([&] { setP ("rvbDensity", 2); }, 10, [] (int i) { return (i % 9000) < 200 ? 0.3f : 0.0f; });
+            const double ms = Time::getMillisecondCounterHiRes() - t0;
+            std::printf ("  CPU reverb Density Alta (plugin completo): %.1f %% de un nucleo\n", 100.0 * ms / 10000.0);
+        }
+        std::printf (ok ? "REVERB OK\n" : "REVERB CON FALLOS\n");
+        return ok ? 0 : 1;
+    }
+
+    if (argc > 1 && String (argv[1]) == "--ott")
+    {
+        // Bajo en corcheas a 140 BPM con caída (golpe fuerte, cola suave) por el OTT al 100 %
+        const double fs = 48000.0;
+        proc.prepareToPlay (fs, 512);
+        const double eighth = 60.0 / 140.0 / 2.0;
+        const int total = (int) (fs * 4.0);
+        auto setP = [&proc] (const char* pid, float v) { auto* p = proc.apvts.getParameter (pid); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        for (float peakDb : { -18.0f, -6.0f })
+            for (float depth : { 0.0f, 50.0f, 100.0f })
+            {
+                proc.setCurrentProgram (0);
+                setP ("ottOn", depth > 0 ? 1.0f : 0.0f);
+                setP ("ottDepth", depth);
+                proc.prepareToPlay (fs, 512);
+                AudioBuffer<float> b (4, 512);
+                MidiBuffer m;
+                double hitSq = 0, tailSq = 0, inSq = 0, outSq = 0, inHi = 0, outHi = 0, inMid = 0, outMid = 0;
+                long hitN = 0, tailN = 0;
+                dsp::IIR::Filter<float> hpIn, hpOut, bpIn, bpOut;
+                *hpIn.coefficients = *dsp::IIR::Coefficients<float>::makeHighPass (fs, 2500.0f);
+                *hpOut.coefficients = *dsp::IIR::Coefficients<float>::makeHighPass (fs, 2500.0f);
+                *bpIn.coefficients = *dsp::IIR::Coefficients<float>::makeBandPass (fs, 600.0f, 0.5f);
+                *bpOut.coefficients = *dsp::IIR::Coefficients<float>::makeBandPass (fs, 600.0f, 0.5f);
+                std::vector<float> inHist ((size_t) total + 4096, 0.0f);
+                for (int start = 0; start < total; start += 512)
+                {
+                    float in[512];
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        const double t = (start + i) / fs, tn = std::fmod (t, eighth);
+                        double saw = 0;
+                        for (int h = 1; h * 55.0 < 12000.0; ++h) saw += std::sin (2.0 * MathConstants<double>::pi * 55.0 * h * t) / h;
+                        in[i] = (float) (Decibels::decibelsToGain ((double) peakDb) * 0.55 * saw * std::exp (-tn / 0.06));
+                        inHist[(size_t) (start + i)] = in[i];
+                        for (int ch = 0; ch < 4; ++ch) b.setSample (ch, i, ch < 2 ? in[i] : 0.0f);
+                    }
+                    proc.processBlock (b, m);
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        const int idx = start + i - proc.getLatencySamples();
+                        if (idx < (int) fs) continue;
+                        const double tn = std::fmod (idx / fs, eighth);
+                        const double y = b.getSample (0, i);
+                        const float xi = inHist[(size_t) idx];
+                        outSq += y * y; inSq += (double) xi * xi;
+                        const float hiI = hpIn.processSample (xi), hiO = hpOut.processSample ((float) y);
+                        const float mdI = bpIn.processSample (xi), mdO = bpOut.processSample ((float) y);
+                        inHi += hiI * hiI; outHi += hiO * hiO; inMid += mdI * mdI; outMid += mdO * mdO;
+                        if (tn < 0.03) { hitSq += y * y; ++hitN; }
+                        else if (tn > eighth - 0.06) { tailSq += y * y; ++tailN; }
+                    }
+                }
+                const double hit = 10 * std::log10 (hitSq / hitN), tail = 10 * std::log10 (tailSq / tailN);
+                std::printf ("pico %+5.1f dBFS  depth %3.0f%%  -> total %+5.1f dB | medios (600 Hz) %+5.1f dB | agudos (>2.5k) %+5.1f dB | golpe vs cola %4.1f dB\n",
+                             peakDb, depth, 10 * std::log10 (outSq / inSq), 10 * std::log10 (outMid / inMid), 10 * std::log10 (outHi / inHi), hit - tail);
+            }
+        return 0;
+    }
+
     auto layout = proc.getBusesLayout();
     if (layout.inputBuses.size() > 1)
         layout.inputBuses.getReference (1) = AudioChannelSet::stereo();

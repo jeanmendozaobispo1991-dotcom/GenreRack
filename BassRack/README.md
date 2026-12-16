@@ -22,21 +22,39 @@ Entrada ─► 1 SPLIT ─┬─ medios ─► 2 DRIVE ─► 3 FORMANT ─► 4
 | 1 | Split sub / mids | Cruce Linkwitz-Riley: el sub va limpio y en mono, los medios reciben toda la agresividad | Calyx & Teebee (separar en bandas), Kilohearts Multipass |
 | 2 | Drive | 5 tipos de distorsión (tubo, duro, plegado, rectificado, bitcrush), asimetría y tono, con sobremuestreo x4 | iZotope Trash (Noisia, Skrillex, Sullivan King), Ohmicide, Saturn |
 | 3 | Formant | 3 filtros que forman las vocales A-E-I-O-U; el LFO puede moverlas para lograr un bajo que "habla" | Bajos de formantes estilo Skrillex |
-| 4 | Multibanda OTT | Compresión hacia arriba y hacia abajo en 3 bandas (88 Hz / 2.5 kHz) con depth, tiempo, arriba, abajo | Preset OTT de Ableton / Xfer OTT |
+| 4 | Multibanda OTT | Estructura del preset OTT de Ableton: cruces 88.3 Hz / 2.5 kHz, +5.2 dB de entrada, Above 66.7:1 e ∞:1, Below 4:1 hacia arriba, salida +10.3 / +5.7 / +10.3 dB, detección RMS | Preset OTT de Ableton |
 | 5 | Dispersor | Hasta 32 filtros all-pass en cadena: rota la fase y da golpe sin subir picos | Kilohearts Disperser (Noisia) |
 | 6 | LFO / Sidechain | Volumen rítmico sincronizado al tempo (6 formas) o ducking con un kick por la entrada sidechain; destino: todo, solo sub o solo medios | Xfer LFO Tool, sidechain al kick |
-| 7 | EQ 8 bandas | 8 bandas con las funciones del EQ Eight de Ableton Live (ver abajo) | Ableton EQ Eight |
-| 8 | Clipper | Recorte suave o duro con sobremuestreo x4 | StandardCLIP, KClip |
-| 9 | Limiter | Limitador de picos con lookahead de 1.5 ms y techo | FabFilter Pro-L |
+| 7 | Reverb | Red de retardos (FDN) de 4/8/16 líneas con las funciones del Reverb de Ableton (ver abajo) | Ableton Reverb |
+| 8 | EQ 8 bandas | 8 bandas con las funciones del EQ Eight de Ableton Live (ver abajo) | Ableton EQ Eight |
+| 9 | Clipper | Recorte suave o duro con sobremuestreo x4 | StandardCLIP, KClip |
+| 10 | Limiter | Limitador de picos con lookahead de 1.5 ms y techo | FabFilter Pro-L |
 
 Global: entrada, salida y **mix** (mezcla paralela con la señal seca, alineada en latencia).
 
 Un módulo apagado no colorea el sonido: con todo apagado, el plugin devuelve la señal
 idéntica bit a bit, solo con la latencia (unos 4 ms).
 
+## Reverb (funciones del Reverb de Ableton)
+
+- Filtro de entrada **Lo Cut / Hi Cut**, **Predelay** (0-250 ms).
+- **Reflexiones tempranas** con **Spin** (modulación) y **Shape** (cuánto se solapan con la cola).
+- **Size** y **Decay** (tiempo hasta -60 dB). Medido con un impulso: 2.5 s → 2.48-2.50 s,
+  6 s → 5.95-5.99 s.
+- **Density** Baja / Media / Alta = 4 / 8 / 16 líneas de retardo (calidad contra CPU; Alta usa
+  ~2 % de un núcleo).
+- **Diffusion** y **Scale** (difusores de entrada), **Hi shelf** y **Lo shelf** dentro de la cola
+  (los agudos y graves se apagan antes), **Chorus** (cantidad y velocidad).
+- **Freeze** (sostiene la cola), **Flat** (salta los shelves con Freeze), **Cut** (con Freeze, la
+  entrada deja de sumarse).
+- **Stereo** de 0 (mono) a 120 grados (canales independientes), **Reflect**, **Diffuse**, **Dry/Wet**.
+- Con **MB** puedes dejar los graves sin reverb (preset "Espacio sin ensuciar el sub").
+
+Los controles están en dos páginas: **PRINCIPAL** y **AVANZADO**.
+
 ## Multibanda por módulo (MB)
 
-Drive, Formant, OTT, Dispersor y Clipper tienen un botón **MB** en su cabecera. Al activarlo
+Drive, Formant, OTT, Dispersor, Reverb y Clipper tienen un botón **MB** en su cabecera. Al activarlo
 aparece una barra con **graves / medios / altos**, todas encendidas (el efecto sigue actuando en
 todo). Luego:
 
@@ -84,6 +102,7 @@ SIL Open Font License (ver `Resources/OFL.txt`).
 | Disperser punch | Rotación de fase en graves + saturación leve |
 | Bus de drop fuerte | OTT ligero + clipper + limitador para el bus de bajos |
 | Drop multibanda (MB) | Drive y OTT solo en medios y altos, dispersor solo en graves |
+| Espacio sin ensuciar el sub | Reverb solo en medios y altos (MB con graves apagados) |
 | Sub limpio + mids sucios | La regla de oro: sub mono saturado suave, medios rectificados |
 
 ## EQ de 8 bandas (funciones de EQ Eight)
