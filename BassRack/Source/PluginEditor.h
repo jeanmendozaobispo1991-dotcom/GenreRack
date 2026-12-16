@@ -37,7 +37,11 @@ public:
     void addExtra (juce::Component& c, int height);
     void enableMultiband (const juce::String& prefix);
     void refreshPower (bool force = false);
-    void repaintDisplay() { if (display) display->repaint(); if (bandBar) bandBar->repaint(); }
+    void repaintDisplay (bool paramsChanged)
+    {
+        if (display != nullptr && (paramsChanged || display->isLive())) display->repaint();
+        if (bandBar != nullptr && paramsChanged) bandBar->repaint();
+    }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -129,8 +133,10 @@ private:
     void updateBadges();
     void handleDrag (int fx, const juce::MouseEvent& e, int phase);
     juce::Rectangle<int> rowsArea, dropMarker;
-    int draggingFx = -1, dropIndex = -1, lastOrderVersion = -1;
+    int draggingFx = -1, dropIndex = -1, lastOrderVersion = -1, lastWidth = 0;
     juce::Point<int> dragOffset;
+    std::vector<float> lastParamValues;
+    bool paramsChangedSinceLastTick();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BassRackEditor)
 };

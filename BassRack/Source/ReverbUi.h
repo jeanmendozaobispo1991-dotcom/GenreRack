@@ -124,9 +124,10 @@ public:
         updatePage();
     }
 
-    void tick()
+    void tick (bool paramsChanged)
     {
-        display.repaint();
+        if (paramsChanged)
+            display.repaint();
         const bool m = mb != nullptr && mb->load() > 0.5f;
         if (m != lastMb) { lastMb = m; resized(); }
     }

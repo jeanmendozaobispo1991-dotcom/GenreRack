@@ -417,9 +417,11 @@ public:
         select (0);
     }
 
-    void tick()
+    void tick (bool paramsChanged)
     {
-        if (! graph.analyze)
+        const bool eqOn = proc.apvts.getRawParameterValue ("eqOn")->load() > 0.5f;
+        const bool live = graph.analyze && eqOn; // el analizador se mueve solo
+        if (! live)
             Analyser::drain (proc.eqScopeFifo);
         else
             analyser.pull (proc.eqScopeFifo, proc.eqScopeData.data());
@@ -451,8 +453,12 @@ public:
         gain.setEnabled (g);
         gain.setAlpha (g ? 1.0f : 0.35f);
         gainL.setAlpha (g ? 1.0f : 0.35f);
-        graph.repaint();
-        chips.repaint();
+        if (live || paramsChanged || proc.eqAudition.load() >= 0 || graph.analyze != lastAnalyze || graph.audition != lastAudition)
+            graph.repaint();
+        if (paramsChanged)
+            chips.repaint();
+        lastAnalyze = graph.analyze;
+        lastAudition = graph.audition;
     }
 
     void resized() override
@@ -557,6 +563,7 @@ private:
 
     BassRackProcessor& proc;
     Colour accent;
+    bool lastAnalyze = true, lastAudition = false;
     Analyser analyser;
     EqGraph graph;
     BandChips chips;

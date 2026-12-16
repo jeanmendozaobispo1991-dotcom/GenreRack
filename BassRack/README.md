@@ -87,6 +87,23 @@ Cómo procesa (pensado para ser eficiente):
 
 El EQ y el Limiter no tienen MB: trabajan sobre la mezcla completa.
 
+## Eficiencia (revisión de procesos de más)
+
+Medido con todos los módulos encendidos (48 kHz, estéreo): **6.9 % → 4.0 %** de un núcleo, y
+latencia **5.1 ms → 2.8 ms**.
+
+- **Drive y Clipper**: sobremuestreo x4 con filtros IIR polifásicos en vez de FIR de máxima
+  calidad. Drive 2.1 % → 0.9 %, Clipper 1.1 % → 0.4 %. Aliasing medido (tono de 4.1 kHz, +30 dB):
+  Duro 46.9 → 46.8 dB bajo la señal (igual); Plegado 74.9 → 67.1 dB (inaudible).
+- **EQ**: las bandas de campana o shelf en 0 dB no se procesan (no cambian nada).
+- **Reverb**: la modulación (Chorus y Spin) usa osciladores por rotación en vez de 17 senos por
+  muestra, y los shelves en 0 dB no se procesan.
+- **Interfaz**: las curvas fijas solo se redibujan cuando mueves un parámetro; en cada cuadro solo
+  se redibujan el espectro, los medidores y los gráficos que se mueven solos (LFO, OTT, Limiter,
+  vocal modulada, analizador del EQ).
+- Probado y descartado: calcular la ganancia del OTT cada 8 muestras ahorraba CPU pero dejaba
+  pasar picos en los agudos (cambiaba el sonido), así que se mantiene el cálculo en cada muestra.
+
 ## Interfaz
 
 - **Analizador de espectro** de la salida en tiempo real (FFT 4096, pendiente +3 dB/oct).

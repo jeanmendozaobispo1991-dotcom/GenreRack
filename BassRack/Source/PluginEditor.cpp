@@ -614,17 +614,34 @@ void BassRackEditor::loadPreset (int index)
         panel->refreshPower (true);
 }
 
+bool BassRackEditor::paramsChangedSinceLastTick()
+{
+    const auto& params = proc.getParameters();
+    if (lastParamValues.size() != (size_t) params.size())
+        lastParamValues.assign ((size_t) params.size(), -1.0f);
+    bool changed = false;
+    for (int i = 0; i < params.size(); ++i)
+    {
+        const float v = params[i]->getValue();
+        if (v != lastParamValues[(size_t) i]) { lastParamValues[(size_t) i] = v; changed = true; }
+    }
+    return changed;
+}
+
 void BassRackEditor::timerCallback()
 {
+    // Solo se redibuja lo que cambió: medidores y gráficos en vivo siempre, curvas fijas solo si se movió un parámetro
+    const bool changed = paramsChangedSinceLastTick() || getWidth() != lastWidth;
+    lastWidth = getWidth();
     spectrum->pull();
     spectrum->repaint();
-    eqModule->tick();
-    reverbModule->tick();
+    eqModule->tick (changed);
+    reverbModule->tick (changed);
     meter->repaint();
     for (auto* panel : allPanels())
     {
         panel->refreshPower();
-        panel->repaintDisplay();
+        panel->repaintDisplay (changed);
     }
     if (proc.orderVersion.load() != lastOrderVersion && draggingFx < 0)
         layoutPanels (true); // el orden cambió (preset o estado guardado)

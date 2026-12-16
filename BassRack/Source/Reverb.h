@@ -131,6 +131,12 @@ public:
 
         const float spinDepth = p.spin * 0.0008f * sr, chorusDepth = p.chorus * 0.0016f * sr;
         const float spinInc = 2.0f * bassdsp::kPi * p.spinRate / sr, chorusInc = 2.0f * bassdsp::kPi * p.chorusRate / sr;
+        // Osciladores por rotación: en vez de 17 sin() por muestra, una multiplicación compleja por oscilador
+        const float cS = std::cos (spinInc), sS = std::sin (spinInc), cC = std::cos (chorusInc), sC = std::sin (chorusInc);
+        float spS = std::sin (spinPh), spC = std::cos (spinPh);
+        std::array<float, maxLines> chS {}, chC {};
+        for (int k = 0; k < N; ++k) { chS[(size_t) k] = std::sin (chorusPh + (float) k * 0.7f); chC[(size_t) k] = std::cos (chorusPh + (float) k * 0.7f); }
+        const bool modOn = chorusDepth > 0.0f;
         const float inject = (p.freeze && p.cut) ? 0.0f : (p.freeze ? 0.35f : 1.0f);
         const float width = juce::jlimit (0.0f, 1.0f, p.widthDeg / 120.0f);
 
@@ -153,7 +159,8 @@ public:
             er.push (xp);
 
             // Early reflections con modulación Spin
-            const float sp = spinDepth * std::sin (spinPh);
+            const float sp = spinDepth * spS;
+            { const float ns = spS * cS + spC * sS; spC = spC * cS - spS * sS; spS = ns; }
             float eL = 0, eR = 0, gk = 1.0f;
             for (int k = 0; k < 8; ++k)
             {
@@ -178,10 +185,20 @@ public:
             float sum = 0;
             for (int k = 0; k < N; ++k)
             {
-                const float mod = chorusDepth * std::sin (chorusPh + (float) k * 0.7f);
+                float mod = 0.0f;
+                if (modOn)
+                {
+                    mod = chorusDepth * chS[(size_t) k];
+                    const float ns = chS[(size_t) k] * cC + chC[(size_t) k] * sC;
+                    chC[(size_t) k] = chC[(size_t) k] * cC - chS[(size_t) k] * sC;
+                    chS[(size_t) k] = ns;
+                }
                 float v = lines[(size_t) k].read (len[(size_t) k] + mod);
                 if (! (p.freeze && p.flat))
-                    v = ls[(size_t) k].process (hs[(size_t) k].process (v));
+                {
+                    if (p.hsGainDb < -0.01f) v = hs[(size_t) k].process (v); // shelf en 0 dB: no se procesa
+                    if (p.lsGainDb < -0.01f) v = ls[(size_t) k].process (v);
+                }
                 v *= g[(size_t) k];
                 y[(size_t) k] = v;
                 sum += v;
@@ -206,11 +223,10 @@ public:
             L[i] = dryL + p.mix * (wL - dryL);
             if (R != nullptr) R[i] = dryR + p.mix * (wR - dryR);
 
-            spinPh += spinInc;
-            chorusPh += chorusInc;
-            if (spinPh > 6.2831853f) spinPh -= 6.2831853f;
-            if (chorusPh > 6.2831853f) chorusPh -= 6.2831853f;
         }
+        // fase exacta al final del bloque (evita que la rotación acumule error)
+        spinPh = std::fmod (spinPh + spinInc * (float) n, 6.2831853f);
+        chorusPh = std::fmod (chorusPh + chorusInc * (float) n, 6.2831853f);
     }
 
 private:

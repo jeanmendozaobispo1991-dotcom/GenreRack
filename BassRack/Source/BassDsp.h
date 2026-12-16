@@ -150,7 +150,7 @@ public:
         sr = (float) sampleRate;
         channels = numCh;
         os = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) numCh, 2,
-                juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+                juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true); // IIR: mismo control de aliasing, mucho menos cálculo y latencia
         os->initProcessing ((size_t) maxBlock);
         bypass.prepare (latency());
         juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
@@ -302,6 +302,9 @@ public:
         env.fill (0);
         envB.fill (0);
         grDb.fill (0);
+        gCur.fill (1.0f);
+        gStep.fill (0);
+        subCount = 0;
     }
 
     float getBandGainDb (int b) const { return grDb[(size_t) b]; }
@@ -340,6 +343,7 @@ public:
         float bands[2][3];
         std::array<float, 3> lastGr {};
 
+        constexpr int sub = 1; // cada muestra: con el detector rápido de Below, calcular menos seguido deja pasar picos (probado)
         for (int i = 0; i < n; ++i)
         {
             std::array<float, 3> pow2 {};
@@ -358,7 +362,6 @@ public:
                 }
             }
 
-            std::array<float, 3> g {};
             for (int b = 0; b < 3; ++b)
             {
                 auto& e = env[(size_t) b];
@@ -366,25 +369,37 @@ public:
                 const float p = pow2[(size_t) b];
                 e += (p > e ? aC[(size_t) b] : rC[(size_t) b]) * (p - e);
                 eb += (p > eb ? aB[(size_t) b] : rB[(size_t) b]) * (p - eb);
-                const float lvl = 10.0f * std::log10 (std::max (e, 1.0e-20f));
-                const float lvlB = 10.0f * std::log10 (std::max (eb, 1.0e-20f));
-                float gdB = 0.0f;
-                if (lvl > aboveT[b])
-                    gdB -= (lvl - aboveT[b]) * (1.0f - 1.0f / aboveR[b]) * down;     // compresión hacia abajo
-                if (lvlB < belowT[b])
-                {
-                    float boost = juce::jmin ((belowT[b] - lvlB) * (1.0f - 1.0f / belowR), maxBoost) * up; // hacia arriba
-                    boost *= juce::jlimit (0.0f, 1.0f, (lvlB + 110.0f) / 20.0f);      // no subir el silencio digital
-                    gdB += boost;
-                }
-                g[(size_t) b] = inG * dbToGain (gdB) * bandOut[(size_t) b];
-                lastGr[(size_t) b] = gdB;
             }
+
+            if (subCount <= 0)
+            {
+                subCount = sub;
+                for (int b = 0; b < 3; ++b)
+                {
+                    const float lvl = 10.0f * std::log10 (std::max (env[(size_t) b], 1.0e-20f));
+                    const float lvlB = 10.0f * std::log10 (std::max (envB[(size_t) b], 1.0e-20f));
+                    float gdB = 0.0f;
+                    if (lvl > aboveT[b])
+                        gdB -= (lvl - aboveT[b]) * (1.0f - 1.0f / aboveR[b]) * down;     // compresión hacia abajo
+                    if (lvlB < belowT[b])
+                    {
+                        float boost = juce::jmin ((belowT[b] - lvlB) * (1.0f - 1.0f / belowR), maxBoost) * up; // hacia arriba
+                        boost *= juce::jlimit (0.0f, 1.0f, (lvlB + 110.0f) / 20.0f);      // no subir el silencio digital
+                        gdB += boost;
+                    }
+                    const float target = inG * dbToGain (gdB) * bandOut[(size_t) b];
+                    gStep[(size_t) b] = (target - gCur[(size_t) b]) / (float) sub;
+                    lastGr[(size_t) b] = gdB;
+                }
+            }
+            --subCount;
+            for (int b = 0; b < 3; ++b)
+                gCur[(size_t) b] += gStep[(size_t) b];
 
             for (int ch = 0; ch < nch; ++ch)
             {
                 const float dry = bands[ch][0] + bands[ch][1] + bands[ch][2];
-                const float wet = bands[ch][0] * g[0] + bands[ch][1] * g[1] + bands[ch][2] * g[2];
+                const float wet = bands[ch][0] * gCur[0] + bands[ch][1] * gCur[1] + bands[ch][2] * gCur[2];
                 block.setSample (ch, i, (dry + depth * (wet - dry)) * outG);
             }
         }
@@ -394,7 +409,8 @@ public:
 private:
     float sr = 44100.0f;
     juce::dsp::LinkwitzRileyFilter<float> x1, x2, ap;
-    std::array<float, 3> env {}, envB {}, grDb {};
+    std::array<float, 3> env {}, envB {}, grDb {}, gCur { 1.0f, 1.0f, 1.0f }, gStep {};
+    int subCount = 0;
 };
 
 //==============================================================================
@@ -451,7 +467,7 @@ public:
     void prepare (int maxBlock, int numCh)
     {
         os = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) numCh, 2,
-                juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+                juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true); // IIR: mismo control de aliasing, mucho menos cálculo y latencia
         os->initProcessing ((size_t) maxBlock);
         bypass.prepare (latency());
     }

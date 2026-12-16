@@ -1,3 +1,4 @@
+#include <typeinfo>
 // Prueba offline: pasa un bajo de sierra + kick por cada preset y revisa niveles,
 // NaN, techo del limitador y transparencia del preset Init.
 #include "../Source/PluginEditor.h"
@@ -42,12 +43,121 @@ int main (int argc, char** argv)
             proc.setOrder ({ BassRackProcessor::fxEq, BassRackProcessor::fxClip, BassRackProcessor::fxDrive, BassRackProcessor::fxFormant,
                              BassRackProcessor::fxOtt, BassRackProcessor::fxDisperser, BassRackProcessor::fxReverb, BassRackProcessor::fxLimiter });
         MessageManager::getInstance()->runDispatchLoopUntil (700); // deja correr el timer de la interfaz
+        {
+            // Costo de dibujar la interfaz completa (lo que hace el timer a 30 fps en el peor caso)
+            const auto t0 = Time::getMillisecondCounterHiRes();
+            for (int k = 0; k < 30; ++k) ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            std::printf ("dibujo completo: %.1f ms por cuadro\n", (Time::getMillisecondCounterHiRes() - t0) / 30.0);
+            // Costo de cada grafico que el timer redibuja 30 veces por segundo
+            std::function<void (Component*)> walk = [&] (Component* c)
+            {
+                const bool isGraph = dynamic_cast<ui::Display*> (c) != nullptr || dynamic_cast<ui::EqGraph*> (c) != nullptr
+                                     || dynamic_cast<ui::BandBar*> (c) != nullptr || dynamic_cast<ui::OutputMeter*> (c) != nullptr;
+                if (isGraph && c->isVisible() && c->getWidth() > 0)
+                {
+                    const auto t1 = Time::getMillisecondCounterHiRes();
+                    for (int k = 0; k < 30; ++k) c->createComponentSnapshot (c->getLocalBounds(), true, 1.0f);
+                    String nm = typeid (*c).name();
+                    std::printf ("  %-40s %6.2f ms\n", nm.fromLastOccurrenceOf ("ui", false, false).toRawUTF8(), (Time::getMillisecondCounterHiRes() - t1) / 30.0);
+                }
+                for (auto* ch : c->getChildren()) walk (ch);
+            };
+            walk (ed.get());
+        }
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         File out (argv[2]);
         out.deleteFile();
         FileOutputStream os (out);
         PNGImageFormat().writeImageToStream (img, os);
         std::printf ("snapshot %dx%d\n", img.getWidth(), img.getHeight());
+        return 0;
+    }
+
+    if (argc > 1 && String (argv[1]) == "--alias")
+    {
+        // Aliasing del Drive: tono de 4.1 kHz, Duro +30 dB. Se mide la energía que NO cae en armónicos de 4.1 kHz.
+        const double fs = 48000.0, f0 = 4100.0;
+        auto setP = [&proc] (const char* pid, float v) { auto* p = proc.apvts.getParameter (pid); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        for (int type : { 1, 2 })
+        {
+            proc.setCurrentProgram (0);
+            setP ("drvOn", 1); setP ("drvType", (float) type); setP ("drvAmount", 30); setP ("drvTone", 20000);
+            proc.prepareToPlay (fs, 512);
+            const int N = 1 << 15;
+            std::vector<float> y;
+            AudioBuffer<float> b (4, 512);
+            MidiBuffer m;
+            for (int start = 0; (int) y.size() < N + 8192; start += 512)
+            {
+                for (int i = 0; i < 512; ++i)
+                    for (int ch = 0; ch < 4; ++ch)
+                        b.setSample (ch, i, ch < 2 ? 0.5f * (float) std::sin (2.0 * MathConstants<double>::pi * f0 * (start + i) / fs) : 0.0f);
+                proc.processBlock (b, m);
+                for (int i = 0; i < 512; ++i) y.push_back (b.getSample (0, i));
+            }
+            dsp::FFT fft (15);
+            std::vector<float> d ((size_t) N * 2, 0.0f);
+            dsp::WindowingFunction<float> w ((size_t) N, dsp::WindowingFunction<float>::blackmanHarris);
+            std::copy (y.begin() + 8192, y.begin() + 8192 + N, d.begin());
+            w.multiplyWithWindowingTable (d.data(), (size_t) N);
+            fft.performFrequencyOnlyForwardTransform (d.data());
+            double harm = 0, alias = 0;
+            for (int k = 1; k < N / 2; ++k)
+            {
+                const double f = k * fs / N, e = (double) d[(size_t) k] * d[(size_t) k];
+                const double r = f / f0;
+                const bool isHarm = std::abs (r - std::round (r)) * f0 < 60.0;
+                (isHarm ? harm : alias) += e;
+            }
+            std::printf ("  Drive %s: aliasing %.1f dB por debajo de la senal\n", type == 1 ? "Duro" : "Plegado", 10 * std::log10 (harm / alias));
+        }
+        return 0;
+    }
+
+    if (argc > 1 && String (argv[1]) == "--perf")
+    {
+        // Consumo de CPU por módulo (10 s de audio estéreo a 48 kHz, bloques de 256)
+        const double fs = 48000.0;
+        auto setP = [&proc] (const String& pid, float v) { auto* p = proc.apvts.getParameter (pid); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        auto timeIt = [&] (std::function<void()> setup) -> double
+        {
+            proc.setCurrentProgram (0);
+            setup();
+            proc.prepareToPlay (fs, 256);
+            AudioBuffer<float> b (4, 256);
+            MidiBuffer m;
+            Random r (5);
+            for (int ch = 0; ch < 4; ++ch)
+                for (int i = 0; i < 256; ++i) b.setSample (ch, i, r.nextFloat() * 0.4f - 0.2f);
+            AudioBuffer<float> src (b);
+            const auto t0 = Time::getMillisecondCounterHiRes();
+            const int blocks = (int) (fs * 10 / 256);
+            for (int k = 0; k < blocks; ++k) { b.makeCopyOf (src, true); proc.processBlock (b, m); }
+            return 100.0 * (Time::getMillisecondCounterHiRes() - t0) / 10000.0;
+        };
+        struct Case { const char* name; std::function<void()> setup; };
+        std::vector<Case> cases {
+            { "Todo apagado (base)", [] {} },
+            { "Split + sub", [&] { setP ("splitOn", 1); } },
+            { "LFO", [&] { setP ("lfoOn", 1); } },
+            { "Drive", [&] { setP ("drvOn", 1); } },
+            { "Drive MB (graves off)", [&] { setP ("drvOn", 1); setP ("drvMb", 1); setP ("drvB1", 0); } },
+            { "Formant", [&] { setP ("fmtOn", 1); } },
+            { "OTT", [&] { setP ("ottOn", 1); } },
+            { "Dispersor (8 etapas)", [&] { setP ("dspOn", 1); } },
+            { "Reverb (Alta)", [&] { setP ("rvbOn", 1); } },
+            { "EQ encendido (valores por defecto)", [&] { setP ("eqOn", 1); } },
+            { "EQ con HQ", [&] { setP ("eqOn", 1); setP ("eqOversample", 1); } },
+            { "Clipper", [&] { setP ("clipOn", 1); } },
+            { "Limiter", [&] { setP ("limOn", 1); } },
+            { "TODO encendido", [&] { for (auto* id : { "splitOn", "lfoOn", "drvOn", "fmtOn", "ottOn", "dspOn", "rvbOn", "eqOn", "clipOn", "limOn" }) setP (id, 1); } },
+        };
+        const double base = timeIt ([] {});
+        for (auto& c : cases)
+        {
+            const double t = timeIt (c.setup);
+            std::printf ("  %-36s %5.2f %% de un nucleo  (modulo: %+5.2f %%)\n", c.name, t, t - base);
+        }
         return 0;
     }
 

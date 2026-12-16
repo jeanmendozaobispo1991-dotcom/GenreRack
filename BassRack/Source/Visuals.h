@@ -66,6 +66,10 @@ public:
 
     virtual void drawContent (Graphics&, Rectangle<float>) = 0;
 
+    // true si el gráfico se mueve solo (medidores, LFO...) y hay que redibujarlo en cada cuadro;
+    // los demás solo se redibujan cuando cambia un parámetro
+    virtual bool isLive() const { return false; }
+
 protected:
     float prm (const char* id) const { return proc.apvts.getRawParameterValue (id)->load(); }
 
@@ -182,6 +186,7 @@ class FormantDisplay : public Display
 {
 public:
     using Display::Display;
+    bool isLive() const override { return prm ("fmtOn") > 0.5f && prm ("lfoOn") > 0.5f && prm ("lfoFormant") > 0.0f; }
     void drawContent (Graphics& g, Rectangle<float> r) override
     {
         auto plot = r.withTrimmedBottom (14.0f);
@@ -239,6 +244,7 @@ class OttDisplay : public Display
 {
 public:
     using Display::Display;
+    bool isLive() const override { return prm ("ottOn") > 0.5f || std::abs (smooth[0]) + std::abs (smooth[1]) + std::abs (smooth[2]) > 0.05f; }
     void drawContent (Graphics& g, Rectangle<float> r) override
     {
         static const char* names[] { "LOW", "MID", "HIGH" };
@@ -320,6 +326,7 @@ class LfoDisplay : public Display
 {
 public:
     using Display::Display;
+    bool isLive() const override { return prm ("lfoOn") > 0.5f; }
     void drawContent (Graphics& g, Rectangle<float> r) override
     {
         const float depth = prm ("lfoDepth") / 100.0f;
@@ -467,6 +474,7 @@ class LimiterDisplay : public Display
 {
 public:
     using Display::Display;
+    bool isLive() const override { return true; } // historial de nivel de salida
     void drawContent (Graphics& g, Rectangle<float> r) override
     {
         level[(size_t) pos] = bassdsp::gainToDb (jmax (proc.peakL.load(), proc.peakR.load()));

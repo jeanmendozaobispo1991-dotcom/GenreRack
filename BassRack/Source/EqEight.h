@@ -453,10 +453,17 @@ private:
         double logF = 0, gain = 0, q = 0.71;      // valores actuales suavizados
         double dLogF = 0, dGain = 0, dQ = 0;       // valores con los que se diseñó
         bool dAdapt = false;
+        bool identity = false; // campana / shelf en 0 dB: no cambia nada, no se procesa
         Design des;
     };
 
     void updateBand (Smooth& s, const Band& band, float gainDb, bool adaptQ, double fs, double k)
+    {
+        updateBandDesign (s, band, gainDb, adaptQ, fs, k);
+        s.identity = hasGain (s.type) && std::abs (s.gain) < 1.0e-4;
+    }
+
+    void updateBandDesign (Smooth& s, const Band& band, float gainDb, bool adaptQ, double fs, double k)
     {
         const double tLogF = std::log (juce::jlimit (10.0, 22000.0, (double) band.freq));
         if (! s.init || s.type != band.type)
@@ -539,8 +546,13 @@ private:
                 const int set = twoCurves ? ch : 0;
                 float* x = (ch == 0 ? L : R) + start;
                 for (int b = 0; b < numBands; ++b)
-                    if (p.sets[(size_t) set][(size_t) b].on)
-                        filter (x, len, sm[(size_t) set][(size_t) b].des, z[(size_t) ch][(size_t) b]);
+                {
+                    if (! p.sets[(size_t) set][(size_t) b].on) continue;
+                    auto& skip = skipped[(size_t) ch][(size_t) b];
+                    if (sm[(size_t) set][(size_t) b].identity) { skip = true; continue; } // 0 dB: no se procesa
+                    if (skip) { for (auto& st : z[(size_t) ch][(size_t) b]) st = { 0.0, 0.0 }; skip = false; }
+                    filter (x, len, sm[(size_t) set][(size_t) b].des, z[(size_t) ch][(size_t) b]);
+                }
             }
         }
 
@@ -575,6 +587,7 @@ private:
     std::array<std::array<Smooth, numBands>, 2> sm;
     std::array<std::array<std::array<std::array<double, 2>, 4>, numBands>, 2> z {};
     std::array<std::array<std::array<double, 2>, 4>, 2> za {};
+    std::array<std::array<bool, numBands>, 2> skipped {};
 };
 
 } // namespace eq8
