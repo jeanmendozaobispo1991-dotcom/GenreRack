@@ -556,6 +556,7 @@ void BassRackProcessor::getStateInformation (MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("preset", currentPreset, nullptr);
+    state.setProperty ("uiScale", (double) uiScale.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -567,6 +568,7 @@ void BassRackProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             auto vt = ValueTree::fromXml (*xml);
             currentPreset = (int) vt.getProperty ("preset", 0);
+            uiScale.store ((float) (double) vt.getProperty ("uiScale", 0.0));
             apvts.replaceState (vt);
         }
 }

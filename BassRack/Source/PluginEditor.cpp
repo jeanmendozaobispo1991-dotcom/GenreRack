@@ -536,9 +536,19 @@ BassRackEditor::BassRackEditor (BassRackProcessor& p) : AudioProcessorEditor (&p
     layoutContent();
 
     setResizable (true, true);
-    setResizeLimits (designW * 6 / 10, designH * 6 / 10, designW * 16 / 10, designH * 16 / 10);
+    setResizeLimits (designW / 2, designH / 2, designW * 16 / 10, designH * 16 / 10);
     getConstrainer()->setFixedAspectRatio ((double) designW / (double) designH);
-    setSize (designW * 9 / 10, designH * 9 / 10);
+
+    // Tamaño inicial: el que eligió el usuario, o automático; nunca más del 70 % de la pantalla
+    float scale = proc.uiScale.load() > 0.0f ? proc.uiScale.load() : 0.75f;
+    if (auto* display = Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    {
+        const auto area = display->userArea;
+        scale = jmin (scale, 0.70f * (float) area.getWidth() / (float) designW, 0.70f * (float) area.getHeight() / (float) designH);
+    }
+    scale = jlimit (0.5f, 1.6f, scale);
+    setSize (roundToInt (designW * scale), roundToInt (designH * scale));
+    sizeReady = true;
     startTimerHz (30);
 }
 
@@ -639,4 +649,6 @@ void BassRackEditor::resized()
 {
     const float scale = (float) getWidth() / (float) designW;
     content.setTransform (AffineTransform::scale (scale));
+    if (sizeReady)
+        proc.uiScale.store (scale); // recordar el tamaño elegido
 }

@@ -100,6 +100,7 @@ private:
     BassRackProcessor& proc;
     RackLookAndFeel lnf;
     RackContent content;
+    bool sizeReady = false;
     juce::TooltipWindow tooltips { this, 500 }; // muestra las ayudas al pasar el mouse
 
     juce::ComboBox presetBox;
