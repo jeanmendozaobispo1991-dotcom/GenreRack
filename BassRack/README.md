@@ -104,6 +104,33 @@ latencia **5.1 ms → 2.8 ms**.
 - Probado y descartado: calcular la ganancia del OTT cada 8 muestras ahorraba CPU pero dejaba
   pasar picos en los agudos (cambiaba el sonido), así que se mantiene el cálculo en cada muestra.
 
+## Transparencia (sin clics ni suciedad)
+
+Revisión medida con `BassRackTest --artifacts` (tono de 55 Hz, se mide lo que aparece fuera de la señal):
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Encender / apagar Drive | -10.6 dBFS | -59.6 dBFS |
+| Encender / apagar OTT | -8.0 dBFS | -66.7 dBFS |
+| Encender / apagar Dispersor | -10.8 dBFS | -64.1 dBFS |
+| Encender / apagar EQ | -37.7 dBFS | -95.4 dBFS |
+| Encender / apagar Clipper | -15.0 dBFS | -58.7 dBFS |
+| Encender / apagar Split | -14.8 dBFS | -68.2 dBFS |
+| Activar MB / cambiar bandas | -12.4 dBFS | -46.5 dBFS |
+| LFO Sidechain / Cuadrada / Sierras | -16.8 dBFS | -54 dBFS |
+| Girar Drive / Clipper / Limiter | -56 / -58 / -53 dBFS | -62 / -79 / -83 dBFS |
+| Limiter limitando 4 dB en un bajo de 55 Hz (armónicos) | -50.7 dB | -103 dB |
+| OTT 100 % en 55 Hz (armónicos) | -54 dB | -61 dB |
+
+- Cada efecto entra y sale con un fundido de 10 ms. Antes de entrar procesa un bloque en silencio para llenar sus filtros.
+- Los cambios de MB, de bandas y de etapas del Dispersor se aplican con el efecto en silencio: sale, cambia y vuelve a entrar.
+- El Split también entra con fundido.
+- Los bordes del LFO se suavizan en ~1.5 ms.
+- Las perillas de Drive, Mix, Clipper, Limiter, OTT y Reverb Mix se suavizan muestra a muestra.
+- Limiter: retención de 25 ms. Ya no "respira" dentro de cada ciclo del bajo, que era lo que lo distorsionaba.
+- OTT: detector más lento en graves para no seguir la onda del sub. Medios y agudos suenan igual que antes.
+- Reverb: Chorus 10 % y Spin 15 % por defecto, antes 20 % y 30 %. La modulación de la cola es parte de su sonido; súbela si la quieres.
+
 ## Interfaz
 
 - **Analizador de espectro** de la salida en tiempo real (FFT 4096, pendiente +3 dB/oct).

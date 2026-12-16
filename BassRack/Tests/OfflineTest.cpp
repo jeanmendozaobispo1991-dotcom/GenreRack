@@ -1,3 +1,4 @@
+#include <functional>
 #include <typeinfo>
 // Prueba offline: pasa un bajo de sierra + kick por cada preset y revisa niveles,
 // NaN, techo del limitador y transparencia del preset Init.
@@ -70,6 +71,164 @@ int main (int argc, char** argv)
         FileOutputStream os (out);
         PNGImageFormat().writeImageToStream (img, os);
         std::printf ("snapshot %dx%d\n", img.getWidth(), img.getHeight());
+        return 0;
+    }
+
+    if (argc > 1 && String (argv[1]) == "--artifacts")
+    {
+        const double fs = 48000.0;
+        auto setP = [&proc] (const String& pid, float v) { auto* p = proc.apvts.getParameter (pid); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+
+        // Procesa un tono; "during" se llama en cada bloque (para mover perillas o encender/apagar)
+        auto render = [&] (std::function<void()> setup, double f0, float amp, double seconds,
+                           std::function<void (int block)> during) -> std::vector<float>
+        {
+            proc.setCurrentProgram (0);
+            setup();
+            proc.prepareToPlay (fs, 256);
+            AudioBuffer<float> b (4, 256);
+            MidiBuffer m;
+            std::vector<float> y;
+            const int blocks = (int) (fs * seconds / 256);
+            for (int k = 0; k < blocks; ++k)
+            {
+                if (during) during (k);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float x = amp * (float) std::sin (2.0 * MathConstants<double>::pi * f0 * (k * 256 + i) / fs);
+                    for (int ch = 0; ch < 4; ++ch) b.setSample (ch, i, ch < 2 ? x : 0.0f);
+                }
+                proc.processBlock (b, m);
+                for (int i = 0; i < 256; ++i) y.push_back (b.getSample (0, i));
+            }
+            return y;
+        };
+        // Energía en armónicos (distorsión "musical") y fuera de armónicos (suciedad: modulación, ruido, clics)
+        auto analyse = [&] (const std::vector<float>& y, double f0, double& thdDb, double& dirtDb)
+        {
+            const int N = 1 << 16;
+            dsp::FFT fft (16);
+            std::vector<float> d ((size_t) N * 2, 0.0f);
+            dsp::WindowingFunction<float> w ((size_t) N, dsp::WindowingFunction<float>::blackmanHarris);
+            std::copy (y.end() - N, y.end(), d.begin());
+            w.multiplyWithWindowingTable (d.data(), (size_t) N);
+            fft.performFrequencyOnlyForwardTransform (d.data());
+            double fund = 0, harm = 0, other = 0;
+            for (int k = 2; k < N / 2; ++k)
+            {
+                const double f = k * fs / N, e = (double) d[(size_t) k] * d[(size_t) k];
+                const double r = f / f0, dist = std::abs (r - std::round (r)) * f0;
+                if (f < 15.0) continue;
+                if (dist < 4.0 * fs / N) (std::round (r) == 1.0 ? fund : harm) += e;
+                else other += e;
+            }
+            thdDb = 10 * std::log10 (harm / fund + 1e-30);
+            dirtDb = 10 * std::log10 (other / fund + 1e-30);
+        };
+        auto clickDb = [&] (const std::vector<float>& y, double f0) -> double
+        {
+            // Pasa-altos en 8 kHz: un tono de 55 Hz limpio casi no deja nada; un clic sí
+            dsp::IIR::Filter<float> hp;
+            *hp.coefficients = *dsp::IIR::Coefficients<float>::makeHighPass (fs, 8000.0f, 0.7f);
+            float pk = 0;
+            for (size_t i = 0; i < y.size(); ++i)
+            {
+                const float v = std::abs (hp.processSample (y[i])); // el filtro corre desde el inicio (sin salto propio)
+                if (i > (size_t) fs / 2) pk = jmax (pk, v);
+            }
+            ignoreUnused (f0);
+            return Decibels::gainToDecibels (pk, -150.0f);
+        };
+
+        struct Case { const char* name; std::function<void()> setup; };
+        std::vector<Case> steady {
+            { "Init (referencia)", [] {} },
+            { "Split + sub mono", [&] { setP ("splitOn", 1); } },
+            { "OTT depth 40%", [&] { setP ("ottOn", 1); setP ("ottDepth", 40); } },
+            { "OTT depth 100%", [&] { setP ("ottOn", 1); setP ("ottDepth", 100); } },
+            { "EQ campana +6 dB 1k", [&] { setP ("eqOn", 1); setP ("eqA5Gain", 6); } },
+            { "Dispersor 16 etapas", [&] { setP ("dspOn", 1); setP ("dspAmount", 16); } },
+            { "Formant mix 60%", [&] { setP ("fmtOn", 1); } },
+            { "Reverb mix 25%", [&] { setP ("rvbOn", 1); } },
+            { "Limiter +6 dB", [&] { setP ("limOn", 1); setP ("limDrive", 6); } },
+            { "Limiter limitando 4 dB", [&] { setP ("limOn", 1); setP ("limDrive", 14); } },
+            { "Clipper suave +3 dB", [&] { setP ("clipOn", 1); setP ("clipDrive", 3); } },
+            { "Drive Tubo 6 dB", [&] { setP ("drvOn", 1); setP ("drvAmount", 6); } },
+        };
+        std::printf ("TONO ESTABLE (55 Hz y 1 kHz a -10 dBFS)  -> distorsion armonica | suciedad (no armonica)\n");
+        for (auto& c : steady)
+            for (double f0 : { 55.0, 1000.0 })
+            {
+                double thd, dirt;
+                analyse (render (c.setup, f0, 0.316f, 3.0, nullptr), f0, thd, dirt);
+                std::printf ("  %-26s %5.0f Hz  armonicos %7.1f dB | suciedad %7.1f dB\n", c.name, f0, thd, dirt);
+            }
+
+        std::printf ("\nReferencia sin efectos (55 Hz): clic pico %6.1f dBFS\n", clickDb (render ([] {}, 55.0, 0.316f, 3.0, nullptr), 55.0));
+        std::printf ("\nMOVER PERILLAS (55 Hz, barrido continuo durante 3 s) -> suciedad\n");
+        struct Sweep { const char* name; std::function<void()> setup; const char* pid; float a, b; };
+        for (auto& sw : std::vector<Sweep> {
+                 { "Entrada (Global)", [] {}, "inGain", -6, 6 },
+                 { "Drive amount", [&] { setP ("drvOn", 1); }, "drvAmount", 0, 24 },
+                 { "Drive mix", [&] { setP ("drvOn", 1); setP ("drvAmount", 12); }, "drvMix", 0, 100 },
+                 { "OTT depth", [&] { setP ("ottOn", 1); }, "ottDepth", 0, 100 },
+                 { "Clipper drive", [&] { setP ("clipOn", 1); }, "clipDrive", 0, 12 },
+                 { "Limiter ganancia", [&] { setP ("limOn", 1); }, "limDrive", 0, 12 },
+                 { "Reverb dry/wet", [&] { setP ("rvbOn", 1); }, "rvbMix", 0, 100 },
+                 { "EQ ganancia banda", [&] { setP ("eqOn", 1); }, "eqA5Gain", -12, 12 },
+                 { "Formant vocal", [&] { setP ("fmtOn", 1); }, "fmtVowel", 0, 4 } })
+        {
+            const int blocks = (int) (fs * 3.0 / 256);
+            double thdS, dirtS, thdM, dirtM;
+            analyse (render ([&] { sw.setup(); setP (sw.pid, sw.a); }, 55.0, 0.316f, 3.0, nullptr), 55.0, thdS, dirtS);
+            auto y = render (sw.setup, 55.0, 0.316f, 3.0, [&] (int k)
+            {
+                const float t = (float) k / (float) blocks;
+                const float tri = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
+                setP (sw.pid, sw.a + (sw.b - sw.a) * tri);
+            });
+            std::printf ("  %-22s clic pico %6.1f dBFS\n", sw.name, clickDb (y, 55.0));
+        }
+
+        std::printf ("\nENCENDER / APAGAR cada 0.25 s (55 Hz) -> clic\n");
+        for (auto* id : { "drvOn", "ottOn", "fmtOn", "dspOn", "rvbOn", "eqOn", "clipOn", "limOn", "splitOn", "drvMb" })
+        {
+            auto y = render ([&] { setP ("drvAmount", 6); setP ("eqA5Gain", 6); setP ("drvOn", String (id) == "drvMb" ? 1.0f : 0.0f); setP ("drvB1", 0); }, 55.0, 0.316f, 3.0,
+                             [&] (int k) { if (k % 47 == 0) setP (id, (k / 47) % 2 ? 1.0f : 0.0f); });
+            std::printf ("  %-10s clic pico %6.1f dBFS\n", id, clickDb (y, 55.0));
+        }
+
+        if (std::getenv ("EQDBG"))
+        {
+            struct V { const char* name; std::function<void()> f; };
+            for (auto& v : std::vector<V> { { "eq ganancia 0", [&] { setP ("eqA5Gain", 0); } },
+                                             { "eq +6 (igual al test)", [&] { setP ("eqA5Gain", 6); } },
+                                             { "eq +6 con HQ", [&] { setP ("eqA5Gain", 6); setP ("eqOversample", 1); } } })
+            {
+                auto y = render ([&] { v.f(); }, 55.0, 0.316f, 3.0, [&] (int k) { if (k % 47 == 0) setP ("eqOn", (k / 47) % 2 ? 1.0f : 0.0f); });
+                std::printf ("  DBG %-24s clic pico %6.1f dBFS\n", v.name, clickDb (y, 55.0));
+            }
+            struct T2 { const char* name; const char* id; std::function<void()> f; };
+            for (auto& v : std::vector<T2> { { "drive 0 dB", "drvOn", [&] { setP ("drvAmount", 0); setP ("drvType", 0); } },
+                                              { "clip drive 0, techo 0", "clipOn", [&] { setP ("clipDrive", 0); setP ("clipCeiling", 0); } },
+                                              { "ott depth 0", "ottOn", [&] { setP ("ottDepth", 0); } },
+                                              { "reverb mix 0", "rvbOn", [&] { setP ("rvbMix", 0); } },
+                                              { "disp 0", "dspOn", [&] {} } })
+            {
+                auto yy = render ([&] { v.f(); }, 55.0, 0.316f, 3.0, [&] (int k) { if (k % 47 == 0) setP (v.id, (k / 47) % 2 ? 1.0f : 0.0f); });
+                std::printf ("  DBG %-24s clic pico %6.1f dBFS\n", v.name, clickDb (yy, 55.0));
+            }
+            auto y = render ([&] { setP ("eqA5Gain", 6); setP ("eqOn", 1); }, 55.0, 0.316f, 3.0, nullptr);
+            std::printf ("  DBG eq fijo encendido       clic pico %6.1f dBFS\n", clickDb (y, 55.0));
+        }
+
+        std::printf ("\nLFO (55 Hz, profundidad 100%%) -> clic por forma\n");
+        for (int shape = 0; shape < 6; ++shape)
+        {
+            auto y = render ([&] { setP ("lfoOn", 1); setP ("lfoDepth", 100); setP ("lfoShape", (float) shape); }, 55.0, 0.316f, 3.0, nullptr);
+            static const char* names[] { "Sidechain", "Seno", "Cuadrada", "Sierra baja", "Sierra sube", "Escalones" };
+            std::printf ("  %-12s clic pico %6.1f dBFS\n", names[shape], clickDb (y, 55.0));
+        }
         return 0;
     }
 

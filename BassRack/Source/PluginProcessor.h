@@ -85,6 +85,19 @@ private:
         bassdsp::Crossover3 xo;
         bassdsp::BypassDelay restDelay;
         int latency = 0;
+        // Configuración en uso: cambia solo con el efecto en silencio (fundido), para no hacer clics
+        bool appliedMb = false;
+        std::array<bool, 3> appliedOn { true, true, true };
+        bool dirty() const
+        {
+            return (mb->load() > 0.5f) != appliedMb || (band[0]->load() > 0.5f) != appliedOn[0]
+                || (band[1]->load() > 0.5f) != appliedOn[1] || (band[2]->load() > 0.5f) != appliedOn[2];
+        }
+        void apply()
+        {
+            appliedMb = mb->load() > 0.5f;
+            for (int b = 0; b < 3; ++b) appliedOn[(size_t) b] = band[(size_t) b]->load() > 0.5f;
+        }
     };
     std::array<Multiband, mbCount> mbs;
 
@@ -94,8 +107,8 @@ private:
     void runMultiband (int idx, juce::dsp::AudioBlock<float>& block, Fn&& fx)
     {
         auto& m = mbs[(size_t) idx];
-        const bool on3[3] { m.band[0]->load() > 0.5f, m.band[1]->load() > 0.5f, m.band[2]->load() > 0.5f };
-        if (m.mb->load() < 0.5f || (on3[0] && on3[1] && on3[2]))
+        const bool on3[3] { m.appliedOn[0], m.appliedOn[1], m.appliedOn[2] };
+        if (! m.appliedMb || (on3[0] && on3[1] && on3[2]))
         {
             fx (block);
             return;
@@ -106,6 +119,15 @@ private:
             m.restDelay.process (block); // bandas apagadas: limpias pero alineadas con el efecto
         block.add (sel);
     }
+
+    // Fundidos de 10 ms al encender / apagar cada efecto (sin clics)
+    std::array<float, fxCount> fade {};
+    std::array<bool, fxCount> primed {};
+    float splitFade = 0.0f, lfoSmooth = 1.0f;
+    int appliedStages = 8;
+    juce::AudioBuffer<float> fxTmp;
+    bassdsp::BypassDelay eqDryDelay;
+    juce::SmoothedValue<float> lfoDepthSm;
 
     std::vector<FactoryPreset> presets;
     int currentPreset = 0;

@@ -407,8 +407,34 @@ public:
 
     int latency() const { return os ? (int) std::round (os->getLatencyInSamples()) : 0; }
 
+    // Limpia solo los filtros (para el fundido de entrada); la línea de retardo sigue llena
+    void resetFilters (const bassdsp::BypassDelay* syncFrom = nullptr)
+    {
+        if (syncFrom != nullptr && syncFrom->len == delay.len) { delay.buf = syncFrom->buf; delay.pos = syncFrom->pos; }
+        if (os && ! osWarm) os->reset(); // si no estaba recibiendo señal, que no suelte audio viejo
+        for (auto& ch : z) for (auto& band : ch) for (auto& s : band) s = { 0.0, 0.0 };
+        for (auto& s : za) s = { 0.0, 0.0 };
+        for (auto& set : sm) for (auto& b : set) b.init = false;
+    }
+
+    // Con el EQ apagado y HQ activo: el oversampling sigue recibiendo una copia de la señal,
+    // así al encender no arranca vacío (sin transitorio). No cambia el audio que pasa.
+    void keepWarm (const juce::dsp::AudioBlock<float>& block, bool hq)
+    {
+        osWarm = hq && os != nullptr;
+        if (! osWarm) return;
+        const int nch = juce::jmin (2, (int) block.getNumChannels());
+        const int n = (int) block.getNumSamples();
+        for (int ch = 0; ch < nch; ++ch)
+            juce::FloatVectorOperations::copy (scratch.getWritePointer (ch), block.getChannelPointer ((size_t) ch), n);
+        juce::dsp::AudioBlock<float> c (scratch.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+        os->processSamplesUp (c);
+        os->processSamplesDown (c);
+    }
+
     void reset()
     {
+        osWarm = false;
         for (auto& ch : z) for (auto& band : ch) for (auto& s : band) s = { 0.0, 0.0 };
         for (auto& s : za) s = { 0.0, 0.0 };
         if (os) os->reset();
@@ -583,6 +609,7 @@ private:
     bool lastOs = false;
     std::unique_ptr<juce::dsp::Oversampling<float>> os;
     bassdsp::BypassDelay delay;
+    bool osWarm = false;
     juce::AudioBuffer<float> scratch;
     std::array<std::array<Smooth, numBands>, 2> sm;
     std::array<std::array<std::array<std::array<double, 2>, 4>, numBands>, 2> z {};

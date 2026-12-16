@@ -107,11 +107,11 @@ AudioProcessorValueTreeState::ParameterLayout BassRackProcessor::createLayout()
     l.add (fp ("rvbReflect", "Reflect", -30, 6, 0, " dB"));
     l.add (fp ("rvbDiffuse", "Diffuse", -30, 6, 0, " dB"));
     l.add (fp ("rvbShape", "Shape", 0, 100, 50, " %", 0));
-    l.add (fp ("rvbSpin", "Spin", 0, 100, 30, " %", 0));
+    l.add (fp ("rvbSpin", "Spin", 0, 100, 15, " %", 0));
     l.add (fp ("rvbSpinRate", "Spin rate", 0.05f, 5.0f, 0.4f, " Hz", 2, 0.6f));
     l.add (fp ("rvbDiff", "Diffusion", 0, 100, 70, " %", 0));
     l.add (fp ("rvbScale", "Scale", 0, 100, 50, " %", 0));
-    l.add (fp ("rvbChorus", "Chorus", 0, 100, 20, " %", 0));
+    l.add (fp ("rvbChorus", "Chorus", 0, 100, 10, " %", 0));
     l.add (fp ("rvbChorusRate", "Chorus rate", 0.05f, 5.0f, 0.6f, " Hz", 2, 0.6f));
     l.add (cp ("rvbDensity", "Density", StringArray { "Baja (4)", "Media (8)", "Alta (16)" }, 2));
     l.add (bp ("rvbFreeze", "Freeze", false));
@@ -292,7 +292,26 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     ott.prepare (sampleRate, maxBlock, 2);
     disperser.prepare (sampleRate);
     clipper.prepare (maxBlock, 2);
+    clipper.setSampleRate (sampleRate);
     eqEight.prepare (sampleRate, maxBlock);
+    eqDryDelay.prepare (eqEight.latency());
+    fxTmp.setSize (2, maxBlock);
+    // Al arrancar, los efectos que ya están encendidos empiezan encendidos (sin fundido)
+    {
+        static const char* onIds[fxCount] { "drvOn", "fmtOn", "ottOn", "dspOn", "rvbOn", "eqOn", "clipOn", "limOn" };
+        for (int f = 0; f < fxCount; ++f)
+        {
+            const bool isOn = p (onIds[f]) > 0.5f;
+            fade[(size_t) f] = isOn ? 1.0f : 0.0f;
+            primed[(size_t) f] = isOn;
+        }
+    }
+    splitFade = p ("splitOn") > 0.5f ? 1.0f : 0.0f;
+    lfoSmooth = 1.0f;
+    lfoDepthSm.reset (sampleRate, 0.02);
+    lfoDepthSm.setCurrentAndTargetValue (p ("lfoDepth") / 100.0f);
+    appliedStages = (int) p ("dspAmount");
+    for (auto& m : mbs) if (m.mb != nullptr) m.apply();
     reverb.prepare (sampleRate);
     limiter.prepare (sampleRate, 2);
     for (int i = 0; i < mbCount; ++i)
@@ -319,9 +338,21 @@ void BassRackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 //==============================================================================
 void BassRackProcessor::computeLfo (int n, const AudioBuffer<float>* sc)
 {
+    // Bordes suavizados (~1.5 ms): las formas con saltos (Sidechain, Cuadrada, Sierras, Escalones)
+    // y el encendido / apagado del LFO no hacen clic
+    const float smC = 1.0f - std::exp (-1.0f / (0.0015f * (float) sr));
+    auto smoothAll = [&]
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            lfoSmooth += smC * (lfoVal[(size_t) i] - lfoSmooth);
+            lfoVal[(size_t) i] = lfoSmooth;
+        }
+    };
     if (! on ("lfoOn"))
     {
         std::fill (lfoVal.begin(), lfoVal.begin() + n, 1.0f);
+        smoothAll();
         return;
     }
 
@@ -347,6 +378,7 @@ void BassRackProcessor::computeLfo (int n, const AudioBuffer<float>* sc)
             const float amt = jlimit (0.0f, 1.0f, (bassdsp::gainToDb (scEnv) - thr) / 12.0f);
             lfoVal[(size_t) i] = 1.0f - amt;
         }
+        smoothAll();
         lfoDisplay.store (lfoVal[(size_t) n - 1]);
         return;
     }
@@ -381,6 +413,7 @@ void BassRackProcessor::computeLfo (int n, const AudioBuffer<float>* sc)
         lfoPhase += inc;
     }
     lfoPhase -= std::floor (lfoPhase);
+    smoothAll();
     lfoDisplay.store (lfoVal[(size_t) n - 1]);
     lfoPhaseDisp.store ((float) (lfoPhase + off - std::floor (lfoPhase + off)));
 }
@@ -426,10 +459,16 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         computeLfo (n, hasSc ? &scChunk : nullptr);
 
-        // 1. Split sub / mids
+        // 1. Split sub / mids (con fundido al encender / apagar)
         const bool splitOn = on ("splitOn");
-        if (splitOn)
+        const float sStep = (float) n / (0.01f * (float) sr);
+        const float sA0 = splitFade;
+        const float sA1 = splitOn ? jmin (1.0f, sA0 + sStep) : jmax (0.0f, sA0 - sStep);
+        splitFade = sA1;
+        const bool splitActive = sA0 > 0.0f || sA1 > 0.0f;
+        if (splitActive)
         {
+            if (sA0 <= 0.0f) split[0].reset();
             split[0].setCutoffFrequency (p ("splitFreq"));
             for (int ch = 0; ch < nch; ++ch)
             {
@@ -439,23 +478,12 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 for (int i = 0; i < n; ++i)
                     split[0].processSample (ch, x[i], lo[i], hi[i]);
             }
-        }
-        else
-        {
-            for (int ch = 0; ch < nch; ++ch)
-            {
-                midBuf.copyFrom (ch, 0, chunk, ch, 0, n);
-                subBuf.clear (ch, 0, n);
-            }
-        }
-
-        // Sub: mono + saturación suave + nivel
-        const float subG = bassdsp::dbToGain (p ("subGain"));
-        const float subSat = p ("subDrive") / 100.0f;
-        const bool mono = on ("subMono");
-        const float satG = 1.0f + subSat * 5.0f;
-        const float satNorm = 1.0f / std::tanh (satG);
-        if (splitOn)
+            // Sub: mono + saturación suave + nivel
+            const float subG = bassdsp::dbToGain (p ("subGain"));
+            const float subSat = p ("subDrive") / 100.0f;
+            const bool mono = on ("subMono");
+            const float satG = 1.0f + subSat * 5.0f;
+            const float satNorm = 1.0f / std::tanh (satG);
             for (int i = 0; i < n; ++i)
             {
                 float s0 = subBuf.getSample (0, i);
@@ -469,85 +497,171 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 subBuf.setSample (0, i, s0 * subG);
                 if (nch > 1) subBuf.setSample (1, i, s1 * subG);
             }
+        }
 
         // LFO / sidechain al juntar sub + mids (puede afectar todo, solo sub o solo mids)
         const bool lfoOn = on ("lfoOn");
-        const float depth = p ("lfoDepth") / 100.0f;
-        const int target = splitOn ? (int) p ("lfoTarget") : 0;
+        lfoDepthSm.setTargetValue (p ("lfoDepth") / 100.0f);
+        const int target = (int) p ("lfoTarget");
         for (int i = 0; i < n; ++i)
         {
-            const float g = lfoOn ? 1.0f - depth * (1.0f - lfoVal[(size_t) i]) : 1.0f;
+            const float depth = lfoDepthSm.getNextValue();
+            const float g = 1.0f - depth * (1.0f - lfoVal[(size_t) i]); // lfoVal = 1 con el LFO apagado (suavizado)
             const float gm = (target == 1) ? 1.0f : g;
             const float gs = (target == 2) ? 1.0f : g;
+            const float a = splitActive ? sA0 + (sA1 - sA0) * (float) (i + 1) / (float) n : 0.0f;
             for (int ch = 0; ch < nch; ++ch)
-                chunk.setSample (ch, i, midBuf.getSample (ch, i) * gm + subBuf.getSample (ch, i) * gs);
+            {
+                const float direct = chunk.getSample (ch, i) * g;
+                if (a <= 0.0f)
+                    chunk.setSample (ch, i, direct);
+                else
+                {
+                    const float viaSplit = midBuf.getSample (ch, i) * gm + subBuf.getSample (ch, i) * gs;
+                    chunk.setSample (ch, i, direct + a * (viaSplit - direct));
+                }
+            }
         }
 
         dsp::AudioBlock<float> outBlock (chunk.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
 
-        // Cadena de 8 efectos en el orden que elija el usuario
+        // Cadena de 8 efectos en el orden que elija el usuario.
+        // Cada efecto entra y sale con un fundido de 10 ms (sin clics). Los cambios de MB / bandas
+        // y de etapas del dispersor se aplican con el efecto en silencio (sale, cambia, vuelve a entrar).
+        auto stage = [&] (int fx, bool wantOn, int mbIdx, auto&& wet, auto&& dry, auto&& onReset, bool feedDryAlways)
+        {
+            bool dirty = mbIdx >= 0 && mbs[(size_t) mbIdx].dirty();
+            if (fx == fxDisperser) dirty = dirty || appliedStages != (int) p ("dspAmount");
+            float& a = fade[(size_t) fx];
+            if (dirty && (a <= 0.0f || ! wantOn))
+            {
+                if (mbIdx >= 0) mbs[(size_t) mbIdx].apply();
+                if (fx == fxDisperser) appliedStages = (int) p ("dspAmount");
+                dirty = false;
+            }
+            const float targetA = (wantOn && ! dirty) ? 1.0f : 0.0f;
+            const float step = (float) n / (0.01f * (float) sr);
+            const float a0 = a, a1 = targetA > a0 ? jmin (targetA, a0 + step) : jmax (targetA, a0 - step);
+            a = a1;
+            dsp::AudioBlock<float> tmp (fxTmp.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+            if (a0 >= 1.0f && a1 >= 1.0f)
+            {
+                if (feedDryAlways) { tmp.copyFrom (outBlock); dry (tmp); }
+                wet (outBlock);
+                return;
+            }
+            if (a0 <= 0.0f && a1 <= 0.0f) { primed[(size_t) fx] = false; dry (outBlock); return; }
+            if (a0 <= 0.0f && ! primed[(size_t) fx])
+            {
+                // Primer bloque al encender: el efecto procesa en silencio una copia para llenar sus filtros
+                // (sin transitorio de arranque) y el fundido empieza en el bloque siguiente
+                onReset();
+                tmp.copyFrom (outBlock);
+                wet (tmp);
+                dry (outBlock);
+                primed[(size_t) fx] = true;
+                a = 0.0f;
+                return;
+            }
+            tmp.copyFrom (outBlock);
+            wet (outBlock);
+            dry (tmp);
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                float* w = outBlock.getChannelPointer ((size_t) ch);
+                const float* d = tmp.getChannelPointer ((size_t) ch);
+                for (int i = 0; i < n; ++i)
+                {
+                    const float k = a0 + (a1 - a0) * (float) (i + 1) / (float) n;
+                    w[i] = d[i] + k * (w[i] - d[i]);
+                }
+            }
+        };
+        auto none = [] (dsp::AudioBlock<float>&) {};
+        auto noReset = [] {};
+
         for (int slot = 0; slot < fxCount; ++slot)
         {
             switch (fxOrder[(size_t) slot].load())
             {
                 case fxDrive:
-                    if (on ("drvOn"))
-                        runMultiband (mbDrive, outBlock, [&] (dsp::AudioBlock<float>& b)
-                        {
-                            drive.process (b, true, (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f, p ("drvTone"), p ("drvMix") / 100.0f);
-                        });
-                    else
-                        drive.process (outBlock, false, 0, 0, 0, 20000, 0); // apagado: solo retardo (latencia constante)
+                    stage (fxDrive, on ("drvOn"), mbDrive,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               runMultiband (mbDrive, b, [&] (dsp::AudioBlock<float>& x)
+                               {
+                                   drive.process (x, true, (int) p ("drvType"), p ("drvAmount"), p ("drvBias") / 100.0f, p ("drvTone"), p ("drvMix") / 100.0f);
+                               });
+                           },
+                           [&] (dsp::AudioBlock<float>& b) { drive.process (b, false, 0, 0, 0, 20000, 0); }, // solo retardo (latencia constante)
+                           [&] { drive.resetWet(); }, false);
                     break;
 
                 case fxFormant:
-                    if (on ("fmtOn"))
-                    {
-                        const float base = p ("fmtVowel");
-                        const float mod = lfoOn ? p ("lfoFormant") / 100.0f * 4.0f : 0.0f;
-                        for (int i = 0; i < n; ++i)
-                            vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
-                        runMultiband (mbFormant, outBlock, [&] (dsp::AudioBlock<float>& b)
-                        {
-                            formant.process (b, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
-                        });
-                        vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
-                    }
+                {
+                    const float base = p ("fmtVowel");
+                    const float mod = lfoOn ? p ("lfoFormant") / 100.0f * 4.0f : 0.0f;
+                    stage (fxFormant, on ("fmtOn"), mbFormant,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               for (int i = 0; i < n; ++i)
+                                   vowelVal[(size_t) i] = base + mod * lfoVal[(size_t) i];
+                               runMultiband (mbFormant, b, [&] (dsp::AudioBlock<float>& x)
+                               {
+                                   formant.process (x, vowelVal.data(), p ("fmtRes") / 100.0f, p ("fmtShift"), p ("fmtMix") / 100.0f);
+                               });
+                               vowelDisp.store (jlimit (0.0f, 4.0f, vowelVal[(size_t) n - 1]));
+                           }, none, [&] { formant.reset(); }, false);
                     break;
+                }
 
                 case fxOtt:
-                    if (on ("ottOn"))
-                    {
-                        runMultiband (mbOtt, outBlock, [&] (dsp::AudioBlock<float>& b)
-                        {
-                            ott.process (b, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f, p ("ottOut"));
-                        });
-                        for (int b = 0; b < 3; ++b)
-                            ottGr[(size_t) b].store (ott.getBandGainDb (b));
-                    }
-                    else
-                        for (auto& g : ottGr) g.store (0.0f);
+                    stage (fxOtt, on ("ottOn"), mbOtt,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               runMultiband (mbOtt, b, [&] (dsp::AudioBlock<float>& x)
+                               {
+                                   ott.process (x, p ("ottDepth") / 100.0f, p ("ottTime"), p ("ottUp") / 100.0f, p ("ottDown") / 100.0f, p ("ottOut"));
+                               });
+                           }, none, [&] { ott.reset(); }, false);
+                    for (int b = 0; b < 3; ++b)
+                        ottGr[(size_t) b].store (fade[fxOtt] > 0.0f ? ott.getBandGainDb (b) : 0.0f);
                     break;
 
                 case fxDisperser:
-                    if (on ("dspOn"))
-                        runMultiband (mbDisperser, outBlock, [&] (dsp::AudioBlock<float>& b)
-                        {
-                            disperser.process (b, (int) p ("dspAmount"), p ("dspFreq"), p ("dspPinch"));
-                        });
+                    stage (fxDisperser, on ("dspOn"), mbDisperser,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               runMultiband (mbDisperser, b, [&] (dsp::AudioBlock<float>& x)
+                               {
+                                   disperser.process (x, appliedStages, p ("dspFreq"), p ("dspPinch"));
+                               });
+                           }, none, [&] { disperser.reset(); }, false);
                     break;
 
                 case fxReverb:
-                    if (on ("rvbOn"))
-                    {
-                        const auto rp = readReverb();
-                        runMultiband (mbReverb, outBlock, [&] (dsp::AudioBlock<float>& b) { reverb.process (b, rp); });
-                    }
+                {
+                    const auto rp = readReverb();
+                    stage (fxReverb, on ("rvbOn"), mbReverb,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               runMultiband (mbReverb, b, [&] (dsp::AudioBlock<float>& x) { reverb.process (x, rp); });
+                           }, none, [&] { reverb.reset(); }, false);
                     break;
+                }
 
                 case fxEq:
                 {
-                    eqEight.process (outBlock, eqRefs->read(), eqAudition.load()); // siempre en la ruta: latencia constante
+                    auto eqp = eqRefs->read();
+                    eqp.on = true;
+                    stage (fxEq, on ("eqOn"), -1,
+                           [&] (dsp::AudioBlock<float>& b) { eqEight.process (b, eqp, eqAudition.load()); },
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               if (fade[fxEq] <= 0.0f) eqEight.keepWarm (b, eqp.oversample);
+                               eqDryDelay.process (b); // misma latencia que el EQ
+                           },
+                           [&] { eqEight.resetFilters (&eqDryDelay); }, true); // la línea de retardo del EQ retoma donde va la señal
                     int s1, b1, s2, b2;
                     eqScopeFifo.prepareToWrite (n, s1, b1, s2, b2);
                     auto monoAt = [&] (int i) { return nch > 1 ? 0.5f * (chunk.getSample (0, i) + chunk.getSample (1, i)) : chunk.getSample (0, i); };
@@ -558,22 +672,33 @@ void BassRackProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 }
 
                 case fxClip:
-                    if (on ("clipOn"))
-                        runMultiband (mbClip, outBlock, [&] (dsp::AudioBlock<float>& b)
-                        {
-                            clipper.process (b, true, p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
-                        });
-                    else
-                        clipper.process (outBlock, false, 0, 0, 0);
+                    stage (fxClip, on ("clipOn"), mbClip,
+                           [&] (dsp::AudioBlock<float>& b)
+                           {
+                               runMultiband (mbClip, b, [&] (dsp::AudioBlock<float>& x)
+                               {
+                                   clipper.process (x, true, p ("clipDrive"), p ("clipCeiling"), p ("clipSoft") / 100.0f);
+                               });
+                           },
+                           [&] (dsp::AudioBlock<float>& b) { clipper.process (b, false, 0, 0, 0); },
+                           [&] { clipper.resetWet(); }, false);
                     break;
 
                 case fxLimiter:
-                    limiter.process (outBlock, on ("limOn"), p ("limDrive"), p ("limRelease"), p ("limCeiling"));
+                {
+                    // El limitador hace su propio fundido (comparte su línea de retardo con el camino apagado)
+                    float& a = fade[fxLimiter];
+                    const float step = (float) n / (0.01f * (float) sr);
+                    const float a0 = a, a1 = on ("limOn") ? jmin (1.0f, a0 + step) : jmax (0.0f, a0 - step);
+                    a = a1;
+                    limiter.process (outBlock, a0, a1, p ("limDrive"), p ("limRelease"), p ("limCeiling"));
                     break;
+                }
 
                 default: break;
             }
         }
+        ignoreUnused (noReset);
 
         // Salida + mezcla global con la señal seca alineada
         for (int i = 0; i < n; ++i)

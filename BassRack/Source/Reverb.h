@@ -89,6 +89,9 @@ public:
         for (auto& s : ls) s.z = 0;
         hpL = hpZ = lpZ = 0;
         spinPh = chorusPh = 0;
+        mixSm.reset (sr, 0.02);
+        mixSm.setCurrentAndTargetValue (0.0f);
+        snap = true;
     }
 
     void process (juce::dsp::AudioBlock<float>& block, const Params& p)
@@ -143,6 +146,8 @@ public:
         float* L = block.getChannelPointer (0);
         float* R = nch > 1 ? block.getChannelPointer (1) : nullptr;
         std::array<float, maxLines> y {};
+        if (snap) { mixSm.setCurrentAndTargetValue (p.mix); snap = false; }
+        mixSm.setTargetValue (p.mix);
 
         for (int i = 0; i < n; ++i)
         {
@@ -220,8 +225,9 @@ public:
             const float m = 0.5f * (wL + wR), s = 0.5f * (wL - wR) * width;
             wL = m + s; wR = m - s;
 
-            L[i] = dryL + p.mix * (wL - dryL);
-            if (R != nullptr) R[i] = dryR + p.mix * (wR - dryR);
+            const float mx = mixSm.getNextValue();
+            L[i] = dryL + mx * (wL - dryL);
+            if (R != nullptr) R[i] = dryR + mx * (wR - dryR);
 
         }
         // fase exacta al final del bloque (evita que la rotación acumule error)
@@ -236,6 +242,8 @@ private:
     std::array<Delay, maxLines> lines;
     std::array<Shelf, maxLines> hs, ls;
     float hpL = 0, hpZ = 0, lpZ = 0, spinPh = 0, chorusPh = 0;
+    juce::SmoothedValue<float> mixSm;
+    bool snap = true;
 };
 
 } // namespace rvb

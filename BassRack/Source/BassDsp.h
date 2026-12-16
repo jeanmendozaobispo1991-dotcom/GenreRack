@@ -153,6 +153,9 @@ public:
                 juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true); // IIR: mismo control de aliasing, mucho menos cálculo y latencia
         os->initProcessing ((size_t) maxBlock);
         bypass.prepare (latency());
+        for (auto* sm : { &preSm, &mixSm })
+            sm->reset (sampleRate * 4.0, 0.02); // ~20 ms: girar perillas sin "zipper"
+        snap = true;
         juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
         for (auto& f : tone) { f.prepare (spec); f.reset(); }
         dcX.fill (0); dcY.fill (0);
@@ -163,10 +166,17 @@ public:
 
     void reset()
     {
-        if (os) os->reset();
+        resetWet();
         bypass.reset();
+    }
+
+    // Limpia el camino con efecto (se usa justo antes de un fundido de entrada)
+    void resetWet()
+    {
+        if (os) os->reset();
         for (auto& f : tone) f.reset();
         dcX.fill (0); dcY.fill (0);
+        snap = true;
     }
 
     void process (juce::dsp::AudioBlock<float>& block, bool on, int type, float amountDb,
@@ -179,17 +189,20 @@ public:
         }
         auto up = os->processSamplesUp (block);
         {
-            const float pre = dbToGain (amountDb);
             const float levels = crushLevels (amountDb);
             const float b = bias * 0.8f;
-
-            for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+            if (snap) { preSm.setCurrentAndTargetValue (dbToGain (amountDb)); mixSm.setCurrentAndTargetValue (mix); snap = false; }
+            preSm.setTargetValue (dbToGain (amountDb));
+            mixSm.setTargetValue (mix);
+            const size_t nch = up.getNumChannels();
+            for (size_t i = 0; i < up.getNumSamples(); ++i)
             {
-                auto* d = up.getChannelPointer (ch);
-                for (size_t i = 0; i < up.getNumSamples(); ++i)
+                const float pre = preSm.getNextValue(), m = mixSm.getNextValue();
+                for (size_t ch = 0; ch < nch; ++ch)
                 {
+                    auto* d = up.getChannelPointer (ch);
                     const float x = d[i];
-                    d[i] = x + mix * (driveShape (type, x * pre, b, levels) - x);
+                    d[i] = x + m * (driveShape (type, x * pre, b, levels) - x);
                 }
             }
         }
@@ -221,6 +234,8 @@ private:
     int channels = 2;
     std::unique_ptr<juce::dsp::Oversampling<float>> os;
     BypassDelay bypass;
+    juce::SmoothedValue<float> preSm, mixSm;
+    bool snap = true;
     std::array<juce::dsp::IIR::Filter<float>, 2> tone;
     std::array<float, 2> dcX {}, dcY {};
 };
@@ -301,10 +316,15 @@ public:
         x1.reset(); x2.reset(); ap.reset();
         env.fill (0);
         envB.fill (0);
+        pre.fill (0);
         grDb.fill (0);
         gCur.fill (1.0f);
         gStep.fill (0);
         subCount = 0;
+        depthSm.reset (sr, 0.02);
+        outSm.reset (sr, 0.02);
+        depthSm.setCurrentAndTargetValue (0.0f);
+        outSm.setCurrentAndTargetValue (1.0f);
     }
 
     float getBandGainDb (int b) const { return grDb[(size_t) b]; }
@@ -324,20 +344,24 @@ public:
         static const float outBand[3] = { 10.3f, 5.7f, 10.3f };
         const float inG = dbToGain (5.2f);
 
+        depthSm.setTargetValue (depth);           // Depth y Salida suavizados (girar perillas sin raspado)
+        outSm.setTargetValue (dbToGain (outDb));
         const float tScale = juce::jmax (0.05f, timePct / 100.0f);
         // Above (hacia abajo): tiempos del preset. Below (hacia arriba): detector propio y más rápido,
         // para que la subida de las colas y detalles se note en cada nota (como en Ableton, que separa
         // los tiempos de Above y Below).
-        std::array<float, 3> aC {}, rC {}, aB {}, rB {}, bandOut {};
+        std::array<float, 3> aC {}, rC {}, aB {}, rB {}, bandOut {}, preC {};
+        static const float preT[3] = { 0.010f, 0.0f, 0.0f }; // solo en graves (medios y agudos sin cambio)
         for (int b = 0; b < 3; ++b)
         {
             aC[(size_t) b] = 1.0f - std::exp (-1.0f / (att[b] * tScale * sr));
             rC[(size_t) b] = 1.0f - std::exp (-1.0f / (rel[b] * tScale * sr));
-            aB[(size_t) b] = 1.0f - std::exp (-1.0f / (0.002f * tScale * sr));          // sube rápido con el golpe
+            static const float belowAtt[3] = { 0.012f, 0.005f, 0.002f }; // más lento en graves: no sigue la forma de onda del sub
+            aB[(size_t) b] = 1.0f - std::exp (-1.0f / (belowAtt[b] * tScale * sr));
             rB[(size_t) b] = 1.0f - std::exp (-1.0f / (rel[b] * 0.12f * tScale * sr));  // baja rápido en la cola
             bandOut[(size_t) b] = dbToGain (outBand[b]);
+            preC[(size_t) b] = preT[b] > 0.0f ? 1.0f - std::exp (-1.0f / (preT[b] * sr)) : 1.0f;
         }
-        const float outG = dbToGain (outDb);
         const int n = (int) block.getNumSamples();
         const int nch = juce::jmin (2, (int) block.getNumChannels());
         float bands[2][3];
@@ -366,7 +390,10 @@ public:
             {
                 auto& e = env[(size_t) b];
                 auto& eb = envB[(size_t) b];
-                const float p = pow2[(size_t) b];
+                // Pre-suavizado de la potencia: quita la ondulación al doble de la frecuencia (el detector
+                // no "sigue" la onda de un bajo grave y no lo distorsiona)
+                pre[(size_t) b] += preC[(size_t) b] * (pow2[(size_t) b] - pre[(size_t) b]);
+                const float p = pre[(size_t) b];
                 e += (p > e ? aC[(size_t) b] : rC[(size_t) b]) * (p - e);
                 eb += (p > eb ? aB[(size_t) b] : rB[(size_t) b]) * (p - eb);
             }
@@ -396,11 +423,12 @@ public:
             for (int b = 0; b < 3; ++b)
                 gCur[(size_t) b] += gStep[(size_t) b];
 
+            const float dep = depthSm.getNextValue(), outG = outSm.getNextValue();
             for (int ch = 0; ch < nch; ++ch)
             {
                 const float dry = bands[ch][0] + bands[ch][1] + bands[ch][2];
                 const float wet = bands[ch][0] * gCur[0] + bands[ch][1] * gCur[1] + bands[ch][2] * gCur[2];
-                block.setSample (ch, i, (dry + depth * (wet - dry)) * outG);
+                block.setSample (ch, i, (dry + dep * (wet - dry)) * outG);
             }
         }
         grDb = lastGr;
@@ -409,8 +437,9 @@ public:
 private:
     float sr = 44100.0f;
     juce::dsp::LinkwitzRileyFilter<float> x1, x2, ap;
-    std::array<float, 3> env {}, envB {}, grDb {}, gCur { 1.0f, 1.0f, 1.0f }, gStep {};
+    std::array<float, 3> env {}, envB {}, pre {}, grDb {}, gCur { 1.0f, 1.0f, 1.0f }, gStep {};
     int subCount = 0;
+    juce::SmoothedValue<float> depthSm, outSm;
 };
 
 //==============================================================================
@@ -471,8 +500,15 @@ public:
         os->initProcessing ((size_t) maxBlock);
         bypass.prepare (latency());
     }
+    void setSampleRate (double sampleRate)
+    {
+        for (auto* sm : { &gSm, &cSm })
+            sm->reset (sampleRate * 4.0, 0.02);
+        snap = true;
+    }
     int latency() const { return os ? (int) std::round (os->getLatencyInSamples()) : 0; }
-    void reset() { if (os) os->reset(); bypass.reset(); }
+    void reset() { resetWet(); bypass.reset(); }
+    void resetWet() { if (os) os->reset(); snap = true; }
 
     void process (juce::dsp::AudioBlock<float>& block, bool on, float driveDb, float ceilingDb, float soft)
     {
@@ -483,14 +519,19 @@ public:
         }
         auto up = os->processSamplesUp (block);
         {
-            const float g = dbToGain (driveDb);
-            const float c = dbToGain (ceilingDb);
-            const float k = c * (1.0f - juce::jlimit (0.0f, 0.95f, soft));
-            for (size_t ch = 0; ch < up.getNumChannels(); ++ch)
+            if (snap) { gSm.setCurrentAndTargetValue (dbToGain (driveDb)); cSm.setCurrentAndTargetValue (dbToGain (ceilingDb)); snap = false; }
+            gSm.setTargetValue (dbToGain (driveDb));
+            cSm.setTargetValue (dbToGain (ceilingDb));
+            const float softK = 1.0f - juce::jlimit (0.0f, 0.95f, soft);
+            const size_t nch = up.getNumChannels();
+            for (size_t i = 0; i < up.getNumSamples(); ++i)
             {
-                auto* d = up.getChannelPointer (ch);
-                for (size_t i = 0; i < up.getNumSamples(); ++i)
+                const float g = gSm.getNextValue(), c = cSm.getNextValue(), k = c * softK;
+                for (size_t ch = 0; ch < nch; ++ch)
+                {
+                    auto* d = up.getChannelPointer (ch);
                     d[i] = clipShape (d[i] * g, c, k);
+                }
             }
         }
         os->processSamplesDown (block);
@@ -499,6 +540,8 @@ public:
 private:
     std::unique_ptr<juce::dsp::Oversampling<float>> os;
     BypassDelay bypass;
+    juce::SmoothedValue<float> gSm, cSm;
+    bool snap = true;
 };
 
 //==============================================================================
@@ -520,22 +563,30 @@ public:
     {
         for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
         std::fill (peaks.begin(), peaks.end(), 0.0f);
-        pos = 0; gain = 1.0f; minGain = 1.0f;
+        pos = 0; gain = 1.0f; minGain = 1.0f; hold = 0;
+        preSm.reset (sr, 0.02);
+        preSm.setCurrentAndTargetValue (1.0f);
     }
     float takeMinGain() { const float m = minGain; minGain = 1.0f; return m; }
 
-    void process (juce::dsp::AudioBlock<float>& block, bool on, float driveDb, float releaseMs, float ceilingDb)
+    // amountFrom / amountTo: 0 = apagado, 1 = encendido (permite fundidos sin clics al encender/apagar)
+    void process (juce::dsp::AudioBlock<float>& block, float amountFrom, float amountTo, float driveDb, float releaseMs, float ceilingDb)
     {
-        const float pre = on ? dbToGain (driveDb) : 1.0f;
+        preSm.setTargetValue (dbToGain (driveDb));
         const float ceil = dbToGain (ceilingDb);
         const float attC = 1.0f - std::exp (-5.0f / (float) look);
         const float relC = 1.0f - std::exp (-1.0f / (juce::jmax (1.0f, releaseMs) * 0.001f * sr));
+        const int holdSamples = (int) (0.025f * sr); // 25 ms de retención: cubre medio ciclo hasta 20 Hz, no "respira" con el bajo
         const int n = (int) block.getNumSamples();
         const int size = look + 1;
         const int nch = juce::jmin (channels, (int) block.getNumChannels());
+        const bool active = amountFrom > 0.0f || amountTo > 0.0f;
 
         for (int i = 0; i < n; ++i)
         {
+            const float amt = amountFrom + (amountTo - amountFrom) * (float) (i + 1) / (float) n;
+            const float preRaw = preSm.getNextValue();
+            const float pre = 1.0f + amt * (preRaw - 1.0f);
             float pk = 0;
             for (int ch = 0; ch < nch; ++ch)
             {
@@ -548,19 +599,27 @@ public:
             pos = outPos;
 
             float g = 1.0f;
-            if (on)
+            if (active)
             {
                 float mx = 0;
                 for (float p : peaks) mx = juce::jmax (mx, p);
                 const float target = mx > ceil ? ceil / mx : 1.0f;
-                gain += (target < gain ? attC : relC) * (target - gain);
-                g = gain;
+                if (target < gain)
+                {
+                    gain += attC * (target - gain);
+                    hold = holdSamples;
+                }
+                else if (hold > 0)
+                    --hold;
+                else
+                    gain += relC * (target - gain);
+                g = 1.0f + amt * (gain - 1.0f);
                 minGain = juce::jmin (minGain, g);
             }
             for (int ch = 0; ch < nch; ++ch)
             {
                 float y = buf[(size_t) ch][(size_t) outPos] * g;
-                if (on) y = juce::jlimit (-ceil, ceil, y); // seguridad final
+                if (amt > 0.999f) y = juce::jlimit (-ceil, ceil, y); // seguridad final
                 block.setSample (ch, i, y);
             }
         }
@@ -568,7 +627,8 @@ public:
 
 private:
     float sr = 44100.0f, gain = 1.0f, minGain = 1.0f;
-    int look = 64, channels = 2, pos = 0;
+    int look = 64, channels = 2, pos = 0, hold = 0;
+    juce::SmoothedValue<float> preSm;
     std::array<std::vector<float>, 2> buf;
     std::vector<float> peaks;
 };
@@ -601,6 +661,10 @@ public:
         const int n = (int) block.getNumSamples();
         f1 = juce::jlimit (20.0f, 18000.0f, f1);
         f2 = juce::jlimit (f1 * 1.25f, 20000.0f, f2);
+        // acercarse al valor nuevo en pasos (arrastrar una división no hace clics)
+        auto glide = [] (float cur, float target) { return cur < 0 ? target : (std::abs (target - cur) < 0.5f ? target : cur + 0.3f * (target - cur)); };
+        f1 = glide (lastF1, f1);
+        f2 = glide (lastF2, f2);
         if (f1 != lastF1) { lastF1 = f1; lp1.design (f1, sr, false); hp1.design (f1, sr, true); }
         if (f2 != lastF2) { lastF2 = f2; lp2.design (f2, sr, false); hp2.design (f2, sr, true); apLp.design (f2, sr, false); apHp.design (f2, sr, true); }
         for (int ch = 0; ch < nch; ++ch)
